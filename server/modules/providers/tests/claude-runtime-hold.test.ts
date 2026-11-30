@@ -501,6 +501,47 @@ test('a result that comes while a pushed message is still queued does not end th
   });
 });
 
+test('on a resume, the CLI\'s turn for tasks the previous process left unfinished does not end the prompt\'s turn', async () => {
+  const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-'));
+  const { createQuery, script } = createScriptedQuery();
+  const sessions = new ClaudeSessionsProvider({ getLiveRunStartTime: () => null });
+  const sent: NormalizedMessage[] = [];
+  const context: ProviderRuntimeContext = {
+    resolveProviderSessionId: () => NATIVE_ID,
+    resolveResumeModel: async () => undefined,
+    getProviderModels: async () => CLAUDE_PREDEFINED_MODELS as never,
+    normalizeMessage: (raw, sessionId) => sessions.normalizeMessage(raw, sessionId),
+    isProviderInstalled: async () => true,
+    createQuery,
+  };
+  try {
+    const done = queryClaudeSDK('/agent-team run', { sessionId: SESSION_ID, cwd }, { send: (message: NormalizedMessage) => { sent.push(message); }, userId: null } as never, context);
+    await waitFor(() => script.queries.length === 1 && script.queries[0].input.length === 1);
+    // What CLI 2.1.330 streams after a restart killed the agents: the stale
+    // notice runs as a turn before the prompt is echoed.
+    script.emit(init());
+    script.emit({ type: 'system', subtype: 'task_notification', session_id: NATIVE_ID, task_id: 'a-old', status: 'stopped', summary: 'didn\'t finish', output_file: '' });
+    script.emit(result());
+    await settle();
+    assert.equal(sent.some((message) => message.kind === 'complete'), false, 'the prompt has not even been read');
+    assert.equal(script.released(), false, 'stdin stays open for the prompt\'s turn');
+
+    script.emit(replay(script.queries[0].input[0].uuid));
+    script.emit(toolUse('toolu_agent', 'Agent', { description: 'dev', prompt: 'work', run_in_background: true }));
+    script.emit(taskStarted('a-new', 'toolu_agent', 'local_agent'));
+    script.emit(result());
+    await settle();
+    assert.ok(sent.some((message) => message.kind === 'complete'));
+    assert.equal(script.released(), false, 'held for the agent the prompt launched');
+    assert.deepEqual(listClaudeSDKBackgroundWork().find((entry) => entry.sessionId === SESSION_ID)?.tasks.map((task) => task.taskId), ['a-new']);
+    script.end();
+    await done;
+  } finally {
+    script.end();
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 test('the turn that starts a process settles before the process held for its work ends', async () => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'claude-runtime-hold-'));
   const { createQuery, script } = createScriptedQuery();
