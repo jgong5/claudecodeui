@@ -1523,10 +1523,19 @@ async function queryClaudeSDK(
       // It let go of its input meanwhile; a held send takes the session over.
       takeOver();
     }
-    // Given a uuid like a pushed message, so its echo is recognised.
+    // Given a uuid like a pushed message, so its echo is recognised. On a
+    // resume, pending like one too: the CLI first runs a turn of its own for
+    // tasks the previous process left unfinished ("didn't finish before the
+    // previous session ended"), whose `result` lands before the prompt is
+    // read. Taken as this turn's end, it closed stdin under the turn that
+    // follows, whose background agents then ran unlisted until the CLI's
+    // wind-down killed them.
     const ownPrompt = promptMessages.map((message) => ({ ...message, uuid: createRequestId() }));
     for (const message of ownPrompt) {
       controls.sentUuids.add(message.uuid);
+      if (runOptions.resume) {
+        controls.pendingPushes.add(message.uuid);
+      }
     }
     input.unshift(ownPrompt);
 
