@@ -3,9 +3,12 @@ import type { ChildProcess } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before, type TestContext } from 'node:test';
+
+import express from 'express';
 
 import {
   closeConnection,
@@ -15,6 +18,8 @@ import {
   sessionsDb,
 } from '@/modules/database/index.js';
 import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-sessions.provider.js';
+import providerRouter from '@/modules/providers/provider.routes.js';
+import { providerModelsService } from '@/modules/providers/services/provider-models.service.js';
 import { CLAUDE_PREDEFINED_MODELS } from '@/modules/providers/list/claude/claude-models.provider.js';
 import {
   abortClaudeSDKSession,
@@ -233,6 +238,7 @@ async function withRun(
   const context: ProviderRuntimeContext = {
     resolveProviderSessionId: () => null,
     resolveResumeModel: async () => undefined,
+    resolveAutoCompactWindow: (id) => providerModelsService.resolveAutoCompactWindow(id),
     getProviderModels: async () => CLAUDE_PREDEFINED_MODELS as never,
     normalizeMessage: (raw, sessionId) => sessions.normalizeMessage(raw, sessionId),
     isProviderInstalled: async () => true,
@@ -598,6 +604,42 @@ test('a pushed message applies its model, permission mode, effort and tool lists
       'applyFlagSettings:{"effortLevel":"high","ultracode":null,"enableWorkflows":null}',
     ]);
   });
+});
+
+test('a POSTed auto-compact window starts the next process with --autocompact and is never pushed into the live one', async () => {
+  const sessionId = 'app-autocompact-session';
+  sessionsDb.createAppSession(sessionId, 'claude', '/workspace/demo');
+  await withRun(async (run) => {
+    const { script } = run;
+    await holdForMonitor(script);
+    assert.equal(script.queries[0].options.extraArgs.autocompact, undefined, 'no window recorded, none passed');
+
+    const server = express().use(express.json()).use('/api/providers', providerRouter).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    try {
+      const response = await fetch(
+        `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/providers/claude/sessions/${sessionId}/auto-compact-window`,
+        { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ window: 200000 }) },
+      );
+      assert.equal(response.status, 200);
+    } finally {
+      server.close();
+    }
+
+    send(run, 'and then?', createWriter().writer, { sessionId });
+    await settle();
+    assert.equal(script.queries.length, 1, 'pushed into the held process');
+    assert.deepEqual(script.queries[0].calls, [], 'no applyFlagSettings, nor any other control call');
+    script.emit(replay(lastInput(script).uuid));
+    script.emit(result());
+    await settle();
+
+    assert.equal(claudeRuntime.exit(sessionId), true);
+    send(run, 'start again', createWriter().writer, { sessionId });
+    await waitUntil(() => script.queries.length === 2);
+    assert.equal(script.queries.length, 2, 'the send took the session over');
+    assert.equal(script.queries[1].options.extraArgs.autocompact, '200000');
+  }, null, sessionId);
 });
 
 test('a control call that fails costs the setting, not the message or the turn', async () => {

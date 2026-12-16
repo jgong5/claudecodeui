@@ -175,6 +175,40 @@ test('reasoning effort is persisted and returned with the active session model',
   });
 });
 
+test('the auto-compact window route stores a valid window, returns it with the active model, and refuses the rest', async () => {
+  await withProviderServer(async (baseUrl, workspacePath) => {
+    sessionsDb.createAppSession('compact-session', 'claude', workspacePath);
+    sessionsDb.createAppSession('codex-session', 'codex', workspacePath);
+    const post = (provider: string, sessionId: string, body: unknown) => fetch(
+      `${baseUrl}/api/providers/${provider}/sessions/${sessionId}/auto-compact-window`,
+      { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) },
+    );
+
+    const stored = await post('claude', 'compact-session', { window: 200000 });
+    assert.equal(stored.status, 200);
+    assert.deepEqual((await stored.json() as { data: unknown }).data, { autoCompactWindow: 200000 });
+    assert.equal(sessionsDb.getSessionById('compact-session')?.auto_compact_window, 200000);
+
+    const read = await fetch(`${baseUrl}/api/providers/claude/sessions/compact-session/active-model`);
+    assert.equal((await read.json() as { data: { autoCompactWindow: number | null } }).data.autoCompactWindow, 200000);
+
+    for (const body of [{ window: 99999 }, { window: 1000001 }, { window: 150000.5 }, { window: '200000' }, {}]) {
+      const refused = await post('claude', 'compact-session', body);
+      assert.equal(refused.status, 400, JSON.stringify(body));
+      assert.equal((await refused.json() as { error: { code: string } }).error.code, 'INVALID_AUTO_COMPACT_WINDOW');
+    }
+    const unsupported = await post('codex', 'codex-session', { window: 200000 });
+    assert.equal(unsupported.status, 400);
+    assert.equal((await unsupported.json() as { error: { code: string } }).error.code, 'AUTO_COMPACT_WINDOW_NOT_SUPPORTED');
+    assert.equal((await post('claude', 'missing-session', { window: 200000 })).status, 404);
+    assert.equal(sessionsDb.getSessionById('compact-session')?.auto_compact_window, 200000, 'refusals leave the row alone');
+
+    const cleared = await post('claude', 'compact-session', { window: null });
+    assert.deepEqual((await cleared.json() as { data: unknown }).data, { autoCompactWindow: null });
+    assert.equal(sessionsDb.getSessionById('compact-session')?.auto_compact_window, null);
+  });
+});
+
 test('model routes expose immutable defaults and full custom model CRUD', async () => {
   await withProviderServer(async (baseUrl) => {
     const initialResponse = await fetch(`${baseUrl}/api/providers/codex/models`);

@@ -23,7 +23,7 @@ const createSessionStore = (
 ) => {
   const sessions = new Map(Object.entries(rows).map(([sessionId, model]) => [
     sessionId,
-    { model, effort: efforts[sessionId] ?? null },
+    { model, effort: efforts[sessionId] ?? null, auto_compact_window: null as number | null },
   ]));
   return {
     sessions,
@@ -39,6 +39,12 @@ const createSessionStore = (
       const session = sessions.get(sessionId);
       if (session) {
         session.effort = effort;
+      }
+    },
+    setSessionAutoCompactWindow: (sessionId: string, window: number | null) => {
+      const session = sessions.get(sessionId);
+      if (session) {
+        session.auto_compact_window = window;
       }
     },
   };
@@ -527,6 +533,7 @@ test('setSessionModel records the model on the session row', () => {
     sessionId: 'session-1',
     model: 'opus',
     effort: null,
+    autoCompactWindow: null,
     source: 'session',
   });
   assert.equal(sessions.sessions.get('session-1')?.model, 'opus');

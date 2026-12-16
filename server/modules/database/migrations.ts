@@ -470,6 +470,16 @@ const addSessionEffortColumn = (db: Database): void => {
 };
 
 /**
+ * Adds `auto_compact_window`, the auto-compact window a session's CLI
+ * processes start with. Existing rows stay NULL: they keep the window their
+ * settings files give.
+ */
+const addSessionAutoCompactWindowColumn = (db: Database): void => {
+  const columnNames = getTableInfo(db, 'sessions').map((column) => column.name);
+  addColumnToTableIfNotExists(db, 'sessions', columnNames, 'auto_compact_window', 'INTEGER');
+};
+
+/**
  * Adds `name_source` and `last_custom_title`, which let transcript titles
  * update a session's name without overwriting a rename made in the app.
  *
@@ -577,6 +587,7 @@ export const runMigrations = (db: Database) => {
     addProviderSessionIdMapping(db);
     addSessionModelColumn(db);
     addSessionEffortColumn(db);
+    addSessionAutoCompactWindowColumn(db);
     addForkedFromSessionIdColumn(db);
     addSessionNameSourceColumns(db);
     addSessionEntrypointColumn(db);

@@ -207,6 +207,11 @@ export type ProviderSessionModel = {
   model: string;
   /** NULL means this session has not recorded an effort choice yet. */
   effort: string | null;
+  /**
+   * Auto-compact window, in tokens, the session's next CLI process starts
+   * with; NULL leaves it to the provider's settings files.
+   */
+  autoCompactWindow: number | null;
   source: ProviderSessionModelSource;
 };
 
@@ -884,6 +889,12 @@ export type ProviderRuntimeContext = {
     sessionId: string | undefined,
     requestedModel?: string | null,
   ): Promise<string | undefined>;
+  /**
+   * The auto-compact window recorded for a session, or NULL to leave it to the
+   * settings files. Optional because only the Claude runtime reads it, at
+   * spawn: the CLI applies a window only at launch.
+   */
+  resolveAutoCompactWindow?(sessionId: string | null | undefined): number | null;
   getProviderModels(): Promise<ProviderModelsDefinition>;
   normalizeMessage(raw: unknown, sessionId: string | null): NormalizedMessage[];
   isProviderInstalled(): Promise<boolean>;

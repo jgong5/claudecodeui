@@ -15,9 +15,21 @@ import { AppError } from '@/shared/utils.js';
 
 /** Session-row access the service needs, narrowed so tests can stub it. */
 type ProviderModelsSessionStore = {
-  getSessionById(sessionId: string): { model: string | null; effort: string | null } | null;
+  getSessionById(sessionId: string): {
+    model: string | null;
+    effort: string | null;
+    auto_compact_window?: number | null;
+  } | null;
   setSessionModel(sessionId: string, model: string): void;
   setSessionEffort(sessionId: string, effort: string): void;
+  setSessionAutoCompactWindow(sessionId: string, window: number | null): void;
+};
+
+/** What `readRecordedSessionSelection` reads off a session row. */
+type RecordedSessionSelection = {
+  model: string | null;
+  effort: string | null;
+  autoCompactWindow: number | null;
 };
 
 /** SQLite catalog operations used by the Providers service and its unit fakes. */
@@ -350,9 +362,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     };
   };
 
-  const readRecordedSessionSelection = (
-    sessionId: string,
-  ): { model: string | null; effort: string | null } | null => {
+  const readRecordedSessionSelection = (sessionId: string): RecordedSessionSelection | null => {
     const session = sessions.getSessionById(sessionId);
     if (!session) {
       return null;
@@ -361,6 +371,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     return {
       model: session.model?.trim() || null,
       effort: session.effort?.trim() || null,
+      autoCompactWindow: session.auto_compact_window ?? null,
     };
   };
 
@@ -395,6 +406,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
       sessionId: normalizedSessionId,
       model: normalizedModel,
       effort: recordedSelection.effort,
+      autoCompactWindow: recordedSelection.autoCompactWindow,
       source: 'session',
     };
   };
@@ -431,6 +443,37 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
   };
 
   /**
+   * Records the auto-compact window a session's next CLI process starts with;
+   * `null` leaves it to the settings files. A live process keeps the window
+   * it was started with, because the CLI applies one only at launch.
+   */
+  const setSessionAutoCompactWindow = (
+    provider: LLMProvider,
+    sessionId: string,
+    window: number | null,
+  ): { autoCompactWindow: number | null } => {
+    if (!providerCapabilitiesService.getProviderCapabilities(provider).supportsAutoCompactWindow) {
+      throw new AppError(`${provider} sessions have no auto-compact window.`, {
+        code: 'AUTO_COMPACT_WINDOW_NOT_SUPPORTED',
+        statusCode: 400,
+      });
+    }
+
+    const normalizedSessionId = sessionId.trim();
+    if (!readRecordedSessionSelection(normalizedSessionId)) {
+      throw new AppError('Session was not found.', { code: 'SESSION_NOT_FOUND', statusCode: 404 });
+    }
+
+    sessions.setSessionAutoCompactWindow(normalizedSessionId, window);
+    return { autoCompactWindow: window };
+  };
+
+  /** The window recorded for one session, read by the Claude runtime when it spawns. */
+  const resolveAutoCompactWindow = (sessionId: string | null | undefined): number | null => (
+    sessionId ? readRecordedSessionSelection(sessionId.trim())?.autoCompactWindow ?? null : null
+  );
+
+  /**
    * Answers "which model is this session using?" for every display surface.
    *
    * Precedence, highest first:
@@ -456,6 +499,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
           sessionId: normalizedSessionId,
           model: recordedSelection.model,
           effort: recordedSelection.effort,
+          autoCompactWindow: recordedSelection.autoCompactWindow,
           source: 'session',
         };
       }
@@ -473,6 +517,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
           sessionId: normalizedSessionId,
           model: resolvedProviderModel,
           effort: recordedSelection?.effort ?? null,
+        autoCompactWindow: recordedSelection?.autoCompactWindow ?? null,
           source: 'provider',
         };
       }
@@ -482,6 +527,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
         sessionId: normalizedSessionId,
         model: normalizedRequestedModel || providerCatalog.DEFAULT,
         effort: recordedSelection?.effort ?? null,
+        autoCompactWindow: recordedSelection?.autoCompactWindow ?? null,
         source: normalizedRequestedModel ? 'session' : 'default',
       };
     }
@@ -492,6 +538,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
         sessionId: null,
         model: normalizedRequestedModel,
         effort: null,
+        autoCompactWindow: null,
         source: 'session',
       };
     }
@@ -502,6 +549,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
       sessionId: null,
       model: providerCatalog.DEFAULT,
       effort: null,
+      autoCompactWindow: null,
       source: 'default',
     };
   };
@@ -536,6 +584,8 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
     deleteCustomModel,
     setSessionModel,
     setSessionEffort,
+    setSessionAutoCompactWindow,
+    resolveAutoCompactWindow,
     resolveSessionModel,
     resolveResumeModel,
   };
