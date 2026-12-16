@@ -15,6 +15,11 @@ import {
 
 type EffortOption = NonNullable<ProviderModelOption['effort']>['values'][number];
 
+/** Windows the menu offers; `null` (Default) leaves the window to the CLI's settings files. */
+const AUTO_COMPACT_WINDOWS = [null, 100_000, 200_000, 300_000, 500_000] as const;
+
+const formatAutoCompactWindow = (window: number): string => `${Math.round(window / 1000)}k`;
+
 type ComposerModelMenuProps = {
   effort: string;
   /** Effort values the active provider/model actually accepts; empty hides the section. */
@@ -25,11 +30,17 @@ type ComposerModelMenuProps = {
   modelOptions: ProviderModelOption[];
   onSelectModel: (model: string) => void;
   modelsLoading: boolean;
+  autoCompactWindow: number | null;
+  /** Absent for a provider whose sessions have no auto-compact window; hides the section. */
+  onSelectAutoCompactWindow?: (window: number | null) => void;
+  /** Shown but not choosable until the session exists, since the window is stored on it. */
+  autoCompactWindowDisabled: boolean;
 };
 
 /**
  * Rendered by chat's ChatComposer as the popover for choosing the active
- * provider's model and reasoning effort for the next turn.
+ * provider's model and reasoning effort for the next turn, and the open
+ * session's auto-compact window.
  */
 function ComposerModelMenu({
   effort,
@@ -39,6 +50,9 @@ function ComposerModelMenu({
   modelOptions,
   onSelectModel,
   modelsLoading,
+  autoCompactWindow,
+  onSelectAutoCompactWindow,
+  autoCompactWindowDisabled,
 }: ComposerModelMenuProps) {
   const { t } = useTranslation('chat');
   const [isOpen, setIsOpen] = useState(false);
@@ -96,6 +110,9 @@ function ComposerModelMenu({
         <span className="truncate">{triggerLabel}</span>
         {hasModelSection && hasEffortSection && effort !== DEFAULT_EFFORT_VALUE && (
           <span className="hidden shrink-0 capitalize text-muted-foreground sm:inline">· {effortLabel}</span>
+        )}
+        {onSelectAutoCompactWindow && autoCompactWindow !== null && (
+          <span className="hidden shrink-0 text-muted-foreground sm:inline">· {formatAutoCompactWindow(autoCompactWindow)}</span>
         )}
       </button>
 
@@ -161,6 +178,30 @@ function ComposerModelMenu({
                   ))}
                 </>
               )}
+            </>
+          )}
+
+          {onSelectAutoCompactWindow && (
+            <>
+              <ComposerMenuSeparator />
+              <ComposerMenuHeading>
+                {t('composer.autoCompact', { defaultValue: 'Auto-compact' })}
+              </ComposerMenuHeading>
+              {AUTO_COMPACT_WINDOWS.map((window) => (
+                <ComposerMenuItem
+                  key={window ?? 'default'}
+                  label={window === null ? defaultEffortLabel : formatAutoCompactWindow(window)}
+                  isSelected={window === autoCompactWindow}
+                  disabled={autoCompactWindowDisabled}
+                  onSelect={() => {
+                    onSelectAutoCompactWindow(window);
+                    setIsOpen(false);
+                  }}
+                />
+              ))}
+              <p className="px-2.5 py-1 text-xs text-muted-foreground">
+                {t('composer.autoCompactHint', { defaultValue: 'A change applies from the session\'s next process.' })}
+              </p>
             </>
           )}
         </ComposerMenuSurface>,

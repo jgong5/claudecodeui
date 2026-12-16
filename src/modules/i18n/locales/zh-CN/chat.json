@@ -264,6 +264,9 @@
     "answeredBy": "由 {{model}} 回答"
   },
   "composer": {
+    "effortDefault": "默认",
+    "autoCompact": "自动压缩",
+    "autoCompactHint": "更改从会话的下一个进程起生效。",
     "permissionHeading": "如何批准 {{provider}} 的操作？",
     "permissionCycleHint": "在输入框中按 Tab 切换模式",
     "permissionTriggerLabel": "{{mode}}：{{heading}}",

@@ -112,6 +112,7 @@ function ChatInterface({
     currentProviderEffortOptions,
     currentProviderModel,
     currentProviderModelOptions,
+    currentAutoCompactWindow,
     permissionMode,
     pendingPermissionRequests,
     setPendingPermissionRequests,
@@ -123,12 +124,14 @@ function ChatInterface({
     providerModelActions,
     selectProviderModel,
     selectProviderEffort,
+    selectAutoCompactWindow,
     resolvePermissionModeForProvider,
     supportsMessageEditing,
     supportsSessionForking,
     supportsSideQuestions,
     supportsSteering,
     supportsContextClearing,
+    supportsAutoCompactWindow,
   } = useChatProviderState({
     selectedSession,
     selectedProject,
@@ -469,6 +472,18 @@ function ChatInterface({
     }
   }, [currentSessionId, provider, selectProviderEffort, selectedSession?.id]);
 
+  const autoCompactSessionId = currentSessionId || selectedSession?.id || null;
+  const handleSelectAutoCompactWindow = useCallback(async (window: number | null) => {
+    if (!autoCompactSessionId) {
+      return;
+    }
+    try {
+      await selectAutoCompactWindow(provider, window, autoCompactSessionId);
+    } catch (error) {
+      console.error('Error changing the session auto-compact window:', error);
+    }
+  }, [autoCompactSessionId, provider, selectAutoCompactWindow]);
+
   // Mirrors ChatComposer's own visibility check so the message pane can
   // reserve enough bottom space to keep the floating status tab from
   // overlapping the last message.
@@ -599,6 +614,9 @@ function ChatInterface({
           availableModelOptions={currentProviderModelOptions}
           onSelectModel={handleSelectComposerModel}
           modelsLoading={providerModelsLoading}
+          autoCompactWindow={currentAutoCompactWindow}
+          onSelectAutoCompactWindow={supportsAutoCompactWindow ? handleSelectAutoCompactWindow : undefined}
+          autoCompactWindowDisabled={!autoCompactSessionId}
           tokenBudget={tokenBudget}
           onShowTokenUsage={showCostModal}
           onClearContext={supportsContextClearing && (currentSessionId || selectedSession?.id) ? handleClearContextClick : undefined}
