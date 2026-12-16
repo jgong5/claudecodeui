@@ -610,6 +610,7 @@ export const sessionsService = {
       // differently from the conversation it was branched from.
       model: source.model,
       effort: source.effort,
+      autoCompactWindow: source.auto_compact_window,
     });
 
     await broadcastSessionUpserted(forkSessionId);

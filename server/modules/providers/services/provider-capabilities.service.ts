@@ -61,6 +61,11 @@ type ProviderCapabilities = {
    * longer points at, and an indexer that leaves such a transcript alone.
    */
   supportsContextClearing: boolean;
+  /**
+   * Whether a session can record its own auto-compact window, which its next
+   * CLI process is started with.
+   */
+  supportsAutoCompactWindow: boolean;
 };
 
 /**
@@ -91,6 +96,8 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     // to it with priority `next` joins the running turn.
     supportsSteering: true,
     supportsContextClearing: true,
+    // `--autocompact` at launch; a live process keeps the window it started with.
+    supportsAutoCompactWindow: true,
   },
   cursor: {
     provider: 'cursor',
@@ -108,6 +115,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsSideQuestions: false,
     supportsSteering: false,
     supportsContextClearing: false,
+    supportsAutoCompactWindow: false,
   },
   codex: {
     provider: 'codex',
@@ -129,6 +137,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsSideQuestions: true,
     supportsSteering: false,
     supportsContextClearing: false,
+    supportsAutoCompactWindow: false,
   },
   opencode: {
     provider: 'opencode',
@@ -153,6 +162,7 @@ const PROVIDER_CAPABILITIES: Record<LLMProvider, ProviderCapabilities> = {
     supportsSideQuestions: true,
     supportsSteering: false,
     supportsContextClearing: false,
+    supportsAutoCompactWindow: false,
   },
 };
 

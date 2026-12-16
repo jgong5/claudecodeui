@@ -498,6 +498,19 @@ const parseSessionEffortPayload = (payload: unknown): string => {
   return effort;
 };
 
+/** Reads `{ window }`: a token count from 100k to 1M, or `null` for the settings-file default. */
+const parseAutoCompactWindowPayload = (payload: unknown): number | null => {
+  const window = payload && typeof payload === 'object' ? (payload as Record<string, unknown>).window : undefined;
+  if (window === null || (typeof window === 'number' && Number.isInteger(window) && window >= 100_000 && window <= 1_000_000)) {
+    return window;
+  }
+
+  throw new AppError('window must be an integer from 100000 to 1000000, or null.', {
+    code: 'INVALID_AUTO_COMPACT_WINDOW',
+    statusCode: 400,
+  });
+};
+
 const parseModelRecordId = (value: unknown): number => {
   const rawRecordId = readPathParam(value, 'recordId').trim();
   if (!/^\d+$/.test(rawRecordId)) {
@@ -769,6 +782,19 @@ router.post(
     // before the session gateway created its row.
     res.json(createApiSuccessResponse(
       stored ?? { provider, sessionId, effort, source: 'session' as const },
+    ));
+  }),
+);
+
+/** Records the auto-compact window one session's next CLI process starts with. */
+router.post(
+  '/:provider/sessions/:sessionId/auto-compact-window',
+  asyncHandler(async (req: Request, res: Response) => {
+    const provider = parseProvider(req.params.provider);
+    const sessionId = parseSessionId(req.params.sessionId);
+    const window = parseAutoCompactWindowPayload(req.body);
+    res.json(createApiSuccessResponse(
+      providerModelsService.setSessionAutoCompactWindow(provider, sessionId, window),
     ));
   }),
 );

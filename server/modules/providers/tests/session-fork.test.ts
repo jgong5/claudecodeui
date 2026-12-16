@@ -183,6 +183,17 @@ test('a fork inherits the model and effort of the conversation it branched from'
   });
 });
 
+test('a fork inherits the auto-compact window of the conversation it branched from', async () => {
+  await withForkableClaude(async ({ directory }) => {
+    seedSource(directory);
+    sessionsDb.setSessionAutoCompactWindow(SOURCE_ID, 300000);
+
+    const result = await sessionsService.forkSessionById(SOURCE_ID);
+
+    assert.equal(sessionsDb.getSessionById(result.sessionId)?.auto_compact_window, 300000);
+  });
+});
+
 test('forking replaces a row the watcher already made for the new transcript', async () => {
   await withForkableClaude(async ({ directory }) => {
     seedSource(directory);

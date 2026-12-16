@@ -404,7 +404,9 @@ export function buildClaudeSdkEnv(hostEnv: NodeJS.ProcessEnv = process.env): Nod
 }
 
 function mapCliOptionsToSDK(options: AnyRecord = {}) {
-  const { providerSessionId, cwd, toolsSettings, permissionMode, effort, resumeAnchorId, resumeFromScratch } = options;
+  const {
+    providerSessionId, cwd, toolsSettings, permissionMode, effort, autoCompactWindow, resumeAnchorId, resumeFromScratch,
+  } = options;
 
   const sdkOptions: AnyRecord = {};
 
@@ -413,6 +415,11 @@ function mapCliOptionsToSDK(options: AnyRecord = {}) {
   // The CLI echoes each user message (`isReplay`) as it takes it from stdin,
   // which is how a pushed message is told apart from one still queued.
   sdkOptions.extraArgs = { 'replay-user-messages': null };
+  // The CLI reads the window only at launch, so a message pushed into a live
+  // process never changes it.
+  if (autoCompactWindow) {
+    sdkOptions.extraArgs.autocompact = String(autoCompactWindow);
+  }
 
   // Resolve the executable eagerly on Windows because the SDK uses raw child_process.spawn,
   // which does not reliably follow npm's shell wrappers like cross-spawn does.
@@ -1505,6 +1512,7 @@ async function queryClaudeSDK(
       providerSessionId,
       model: resolvedModel || options.model,
       effortModels,
+      autoCompactWindow: context.resolveAutoCompactWindow?.(sessionId),
     });
     sdkOptions = runOptions;
 

@@ -34,6 +34,8 @@ type SessionRow = {
   forked_from_session_id: string | null;
   // Optional so test stubs need not carry them; every row read from the
   // database does.
+  /** Auto-compact window, in tokens, its CLI processes start with; NULL defers to the settings files. */
+  auto_compact_window?: number | null;
   /** How the provider CLI was started, from the transcript; NULL when unknown. */
   entrypoint?: string | null;
   /** What the session wants from the user; NULL when nothing is pending. */
@@ -63,7 +65,7 @@ function preservePinsOnReplacement(sourceId: string, targetId: string, replace: 
 }
 
 const SESSION_ROW_COLUMNS =
-  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_source, last_custom_title, model, effort, forked_from_session_id, entrypoint, attention, isArchived, created_at, updated_at';
+  'session_id, provider, provider_session_id, project_path, jsonl_path, custom_name, name_source, last_custom_title, model, effort, auto_compact_window, forked_from_session_id, entrypoint, attention, isArchived, created_at, updated_at';
 
 const SQLITE_UTC_TIMESTAMP_REGEX = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
 
@@ -282,6 +284,7 @@ export const sessionsDb = {
     forkedFromSessionId: string;
     model: string | null;
     effort: string | null;
+    autoCompactWindow?: number | null;
   }): string {
     const db = getConnection();
     const normalizedProjectPath = normalizeProjectPathForProvider(input.provider, input.projectPath);
@@ -297,8 +300,8 @@ export const sessionsDb = {
       db.prepare('DELETE FROM sessions WHERE session_id = ? AND session_id <> ?')
         .run(input.providerSessionId, input.sessionId);
       db.prepare(
-        `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, name_source, project_path, jsonl_path, model, effort, forked_from_session_id, isArchived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, 'derived', ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
+        `INSERT INTO sessions (session_id, provider, provider_session_id, custom_name, name_source, project_path, jsonl_path, model, effort, auto_compact_window, forked_from_session_id, isArchived, created_at, updated_at)
+         VALUES (?, ?, ?, ?, 'derived', ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)`
       ).run(
         input.sessionId,
         input.provider,
@@ -308,6 +311,7 @@ export const sessionsDb = {
         input.jsonlPath,
         input.model,
         input.effort,
+        input.autoCompactWindow ?? null,
         input.forkedFromSessionId,
       );
     }))();
@@ -596,6 +600,19 @@ export const sessionsDb = {
        SET effort = ?
        WHERE session_id = ?`
     ).run(effort, sessionId);
+  },
+
+  /**
+   * Records the auto-compact window one session's CLI processes start with;
+   * NULL leaves it to the provider's settings files.
+   */
+  setSessionAutoCompactWindow(sessionId: string, window: number | null): void {
+    const db = getConnection();
+    db.prepare(
+      `UPDATE sessions
+       SET auto_compact_window = ?
+       WHERE session_id = ?`
+    ).run(window, sessionId);
   },
 
   /**

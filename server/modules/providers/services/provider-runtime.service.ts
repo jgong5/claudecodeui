@@ -25,6 +25,7 @@ type ProviderRuntimeServiceDependencies = {
     sessionId: string | undefined,
     requestedModel?: string | null,
   ): Promise<string | undefined>;
+  resolveAutoCompactWindow: typeof providerModelsService.resolveAutoCompactWindow;
   getProviderModels: typeof providerModelsService.getProviderModels;
   /**
    * Builds the SDK query for a side-question run. Production leaves this
@@ -39,6 +40,7 @@ const defaultDependencies: ProviderRuntimeServiceDependencies = {
   resolveProviderSessionId: (sessionId) => sessionsService.resolveProviderSessionId(sessionId),
   resolveResumeModel: (provider, sessionId, requestedModel) =>
     providerModelsService.resolveResumeModel(provider, sessionId, requestedModel),
+  resolveAutoCompactWindow: (sessionId) => providerModelsService.resolveAutoCompactWindow(sessionId),
   getProviderModels: (provider) => providerModelsService.getProviderModels(provider),
 };
 
@@ -60,6 +62,7 @@ export function createProviderRuntimeService(
     resolveProviderSessionId: dependencies.resolveProviderSessionId,
     resolveResumeModel: (sessionId, requestedModel) =>
       dependencies.resolveResumeModel(provider.id, sessionId, requestedModel),
+    resolveAutoCompactWindow: dependencies.resolveAutoCompactWindow,
     getProviderModels: async () => dependencies.getProviderModels(provider.id),
     normalizeMessage: (raw, sessionId) => provider.sessions.normalizeMessage(raw, sessionId),
     async isProviderInstalled() {
