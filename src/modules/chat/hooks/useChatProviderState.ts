@@ -71,6 +71,7 @@ type ProviderCapabilities = {
   supportsSideQuestions?: boolean;
   supportsSteering?: boolean;
   supportsContextClearing?: boolean;
+  supportsAutoCompactWindow?: boolean;
 };
 
 type ProviderCapabilitiesApiResponse = {
@@ -110,6 +111,7 @@ type SessionSelectionApiResponse = {
     sessionId?: string | null;
     model?: string | null;
     effort?: string | null;
+    autoCompactWindow?: number | null;
     /**
      * `session` and `provider` are real answers for this session; `default`
      * means the backend had nothing recorded and returned the catalog default,
@@ -124,6 +126,8 @@ type SessionProviderSelection = {
   sessionId: string;
   model: string | null;
   effort: string | null;
+  /** Tokens at which the session's next CLI process auto-compacts; `null` leaves it to the settings files. */
+  autoCompactWindow: number | null;
 };
 
 const getSessionSelectionKey = (provider: LLMProvider, sessionId: string): string => (
@@ -174,6 +178,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   const sessionSelectionLoadRequestIdRef = useRef(0);
   const sessionModelMutationIdRef = useRef(0);
   const sessionEffortMutationIdRef = useRef(0);
+  const sessionAutoCompactWindowMutationIdRef = useRef(0);
 
   const setStoredProviderModel = useCallback((targetProvider: LLMProvider, model: string) => {
     setProviderModels((previous) => (
@@ -468,6 +473,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
   const supportsSideQuestions = Boolean(providerCapabilities?.[provider]?.supportsSideQuestions);
   const supportsSteering = Boolean(providerCapabilities?.[provider]?.supportsSteering);
   const supportsContextClearing = Boolean(providerCapabilities?.[provider]?.supportsContextClearing);
+  const supportsAutoCompactWindow = Boolean(providerCapabilities?.[provider]?.supportsAutoCompactWindow);
 
   const resolvePermissionModeForProvider = useCallback((
     targetProvider: LLMProvider,
@@ -529,6 +535,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
           sessionId: selectedSessionId,
           model: body.success && resolvedModel && body.data?.source !== 'default' ? resolvedModel : null,
           effort: body.success ? resolvedEffort : null,
+          autoCompactWindow: body.success ? body.data?.autoCompactWindow ?? null : null,
         });
       } catch (error) {
         if (
@@ -542,6 +549,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
             sessionId: selectedSessionId,
             model: null,
             effort: null,
+            autoCompactWindow: null,
           });
         }
       }
@@ -602,6 +610,9 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
         effort: current?.provider === targetProvider && current.sessionId === normalizedSessionId
           ? current.effort
           : body.data?.effort?.trim() || null,
+        autoCompactWindow: current?.provider === targetProvider && current.sessionId === normalizedSessionId
+          ? current.autoCompactWindow
+          : body.data?.autoCompactWindow ?? null,
       }));
     }
     return { scope: 'session' as const, model: storedModel };
@@ -638,6 +649,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
       sessionId: normalizedSessionId,
       model: previousSelection?.model ?? null,
       effort,
+      autoCompactWindow: previousSelection?.autoCompactWindow ?? null,
     });
 
     try {
@@ -663,6 +675,9 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
             ? current.model
             : previousSelection?.model ?? null,
           effort: storedEffort,
+          autoCompactWindow: current?.provider === targetProvider && current.sessionId === normalizedSessionId
+            ? current.autoCompactWindow
+            : previousSelection?.autoCompactWindow ?? null,
         }));
       }
 
@@ -683,6 +698,51 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
       throw error;
     }
   }, [sessionSelection, setStoredProviderEffort]);
+
+  /**
+   * Applies an auto-compact window choice to one session, optimistically, the
+   * way `selectProviderEffort` does. Unlike effort it never becomes a
+   * per-provider default, so no new chat inherits it.
+   */
+  const selectAutoCompactWindow = useCallback(async (
+    targetProvider: LLMProvider,
+    window: number | null,
+    sessionId: string,
+  ) => {
+    sessionSelectionLoadRequestIdRef.current += 1;
+    const mutationId = sessionAutoCompactWindowMutationIdRef.current + 1;
+    sessionAutoCompactWindowMutationIdRef.current = mutationId;
+    const targetSessionKey = getSessionSelectionKey(targetProvider, sessionId);
+    const isTargetSession = (selection: SessionProviderSelection | null): selection is SessionProviderSelection => (
+      selection?.provider === targetProvider && selection.sessionId === sessionId
+    );
+    const previousWindow = isTargetSession(sessionSelection) ? sessionSelection.autoCompactWindow : null;
+    const setWindow = (from: number | null, to: number | null) => setSessionSelection((current) => {
+      if (!isTargetSession(current)) {
+        return { provider: targetProvider, sessionId, model: null, effort: null, autoCompactWindow: to };
+      }
+      return current.autoCompactWindow === from ? { ...current, autoCompactWindow: to } : current;
+    });
+
+    setWindow(previousWindow, window);
+    try {
+      const response = await api.providers.setSessionAutoCompactWindow(targetProvider, sessionId, window);
+      const body = (await response.json()) as { success?: boolean };
+      if (!response.ok || !body.success) {
+        throw new Error('Unable to change the auto-compact window for this session.');
+      }
+    } catch (error) {
+      // Only the latest click on the session still on screen is rolled back,
+      // and only if nothing has replaced its value since.
+      if (
+        sessionAutoCompactWindowMutationIdRef.current === mutationId
+        && selectedSessionKeyRef.current === targetSessionKey
+      ) {
+        setWindow(window, previousWindow);
+      }
+      throw error;
+    }
+  }, [sessionSelection]);
 
   // The open session's model wins over the per-provider default, so switching
   // sessions shows (and sends) what each session actually runs with.
@@ -832,6 +892,7 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     currentProviderEffortOptions,
     currentProviderModel,
     currentProviderModelOptions,
+    currentAutoCompactWindow: activeSessionSelection?.autoCompactWindow ?? null,
     permissionMode,
     pendingPermissionRequests,
     setPendingPermissionRequests,
@@ -843,11 +904,13 @@ export function useChatProviderState({ selectedSession, selectedProject: _select
     providerModelActions,
     selectProviderModel,
     selectProviderEffort,
+    selectAutoCompactWindow,
     resolvePermissionModeForProvider,
     supportsMessageEditing,
     supportsSessionForking,
     supportsSideQuestions,
     supportsSteering,
     supportsContextClearing,
+    supportsAutoCompactWindow,
   };
 }

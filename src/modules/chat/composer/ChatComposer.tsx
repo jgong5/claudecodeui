@@ -74,6 +74,10 @@ type ChatComposerProps = {
   availableModelOptions: ProviderModelOption[];
   onSelectModel: (model: string) => void;
   modelsLoading: boolean;
+  /** The open session's auto-compact window and its setter, passed to the model menu; an absent setter hides that section. */
+  autoCompactWindow?: number | null;
+  onSelectAutoCompactWindow?: (window: number | null) => void;
+  autoCompactWindowDisabled?: boolean;
   tokenBudget: Record<string, unknown> | null;
   onShowTokenUsage: () => void;
   /** Clears the session's context; absent when the session cannot be cleared. */
@@ -166,6 +170,9 @@ export default function ChatComposer({
   availableModelOptions,
   onSelectModel,
   modelsLoading,
+  autoCompactWindow = null,
+  onSelectAutoCompactWindow,
+  autoCompactWindowDisabled = false,
   tokenBudget,
   onClearContext,
   onShowTokenUsage,
@@ -573,6 +580,9 @@ export default function ChatComposer({
               modelOptions={availableModelOptions}
               onSelectModel={onSelectModel}
               modelsLoading={modelsLoading}
+              autoCompactWindow={autoCompactWindow}
+              onSelectAutoCompactWindow={onSelectAutoCompactWindow}
+              autoCompactWindowDisabled={autoCompactWindowDisabled}
             />
 
             <ComposerPermissionMenu

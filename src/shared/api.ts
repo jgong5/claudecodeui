@@ -472,6 +472,11 @@ export const api = {
       post(`/api/providers/${provider}/sessions/${encodeURIComponent(sessionId)}/active-effort`, {
         effort,
       }),
+    // `null` hands the window back to the CLI's settings files.
+    setSessionAutoCompactWindow: (provider: string, sessionId: string, window: number | null) =>
+      post(`/api/providers/${provider}/sessions/${encodeURIComponent(sessionId)}/auto-compact-window`, {
+        window,
+      }),
 
     mcpServers: (
       provider: string,
