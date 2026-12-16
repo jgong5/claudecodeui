@@ -517,7 +517,7 @@ export const createProviderModelsService = (dependencies: ProviderModelsServiceD
           sessionId: normalizedSessionId,
           model: resolvedProviderModel,
           effort: recordedSelection?.effort ?? null,
-        autoCompactWindow: recordedSelection?.autoCompactWindow ?? null,
+          autoCompactWindow: recordedSelection?.autoCompactWindow ?? null,
           source: 'provider',
         };
       }

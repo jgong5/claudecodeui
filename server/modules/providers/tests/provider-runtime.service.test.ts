@@ -59,6 +59,7 @@ function createService(providers: IProvider[]) {
     async resolveResumeModel(_provider, _sessionId, requestedModel) {
       return requestedModel?.trim() || undefined;
     },
+    resolveAutoCompactWindow: (sessionId) => (sessionId === 'session-1' ? 200000 : null),
     async getProviderModels() {
       return {
         OPTIONS: [],
@@ -88,6 +89,7 @@ test('dispatches runs and aborts through the runtime owned by providerRegistry',
       calls.push(['run', command, options, writer]);
       assert.equal(context.resolveProviderSessionId('session-1'), 'native-session-1');
       assert.equal(await context.resolveResumeModel('session-1', 'sonnet'), 'sonnet');
+      assert.equal(context.resolveAutoCompactWindow?.('session-1'), 200000);
       assert.deepEqual(await context.getProviderModels(), { OPTIONS: [], DEFAULT: 'default-model' });
       assert.equal(context.normalizeMessage('hello', 'session-1')[0]?.provider, 'claude');
       assert.equal(await context.isProviderInstalled(), true);
