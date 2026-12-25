@@ -1,6 +1,5 @@
 import os from 'node:os';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import {
@@ -9,6 +8,7 @@ import {
   findFilesRecursivelyModifiedAfter,
   normalizeSessionName,
   readFileTimestamps,
+  readJsonlRowsFromEnd,
 } from '@/shared/utils.js';
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 
@@ -175,23 +175,8 @@ export class CodexSessionSynchronizer implements IProviderSessionSynchronizer {
 
   private async extractLastAgentMessageFromEnd(filePath: string): Promise<string | undefined> {
     try {
-      const content = await readFile(filePath, 'utf8');
-      const lines = content.split(/\r?\n/);
-
-      for (let index = lines.length - 1; index >= 0; index -= 1) {
-        const line = lines[index]?.trim();
-        if (!line) {
-          continue;
-        }
-
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(line);
-        } catch {
-          continue;
-        }
-
-        const data = parsed as Record<string, unknown>;
+      for await (const row of readJsonlRowsFromEnd(filePath)) {
+        const data = row as Record<string, unknown>;
         const eventType = typeof data.type === 'string' ? data.type : undefined;
         const payload = data.payload as Record<string, unknown> | undefined;
         const payloadType = typeof payload?.type === 'string' ? payload.type : undefined;

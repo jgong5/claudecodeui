@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-
 import { sessionsDb } from '@/modules/database/index.js';
 import type { IProviderModels } from '@/shared/interfaces.js';
 import type {
@@ -10,6 +8,7 @@ import type {
 import {
   buildDefaultProviderCurrentActiveModel,
   isPlaceholderProviderModel,
+  readJsonlRowsFromEnd,
   stripAnsiSequences,
 } from '@/shared/utils.js';
 
@@ -379,21 +378,14 @@ const readClaudeSessionModelFromJsonl = async (
   sessionId: string,
   jsonlPath: string,
 ): Promise<ProviderCurrentActiveModel | null> => {
-  const content = await readFile(jsonlPath, 'utf8');
-  const lines = content
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
+  for await (const row of readJsonlRowsFromEnd(jsonlPath)) {
     try {
-      const event = JSON.parse(lines[index]) as ClaudeInitEvent;
-      const model = extractClaudeEventModel(event, sessionId);
+      const model = extractClaudeEventModel(row as ClaudeInitEvent, sessionId);
       if (model) {
         return { model };
       }
     } catch {
-      // Skip malformed JSONL lines that can happen during concurrent writes.
+      // Skip a row whose fields are not the types a Claude event has.
     }
   }
 

@@ -4,6 +4,7 @@ import {
   access,
   lstat,
   mkdir,
+  open,
   readFile,
   readdir,
   readlink,
@@ -1436,6 +1437,61 @@ export async function extractFirstValidJsonlData<T>(
   }
 
   return null;
+}
+
+const JSONL_TAIL_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Yields a JSONL file's parsed rows from the last one to the first.
+ *
+ * For readers that want the newest row of some kind: they stop at their first
+ * match, so only the end of the file is read. A transcript can be hundreds of
+ * megabytes, and holding several as strings at once exhausts the heap; this
+ * holds one line at a time. Blank and malformed lines are skipped, since a row
+ * can be half-written while the CLI is streaming into the file. Throws when the
+ * file cannot be read.
+ */
+export async function* readJsonlRowsFromEnd(filePath: string): AsyncGenerator<unknown> {
+  const file = await open(filePath, 'r');
+  try {
+    let position = (await file.stat()).size;
+    // The pieces read so far of the line that starts before `position`.
+    let lineParts: Buffer[] = [];
+
+    while (position > 0) {
+      const chunk = Buffer.alloc(Math.min(JSONL_TAIL_CHUNK_BYTES, position));
+      position -= chunk.length;
+      await file.read(chunk, 0, chunk.length, position);
+
+      // Split on the newline byte, not on decoded text: a chunk can start
+      // inside a multi-byte character, and no such character contains 0x0A.
+      let lineEnd = chunk.length;
+      while (lineEnd >= 0) {
+        const newline = lineEnd > 0 ? chunk.lastIndexOf(0x0a, lineEnd - 1) : -1;
+        lineParts.unshift(chunk.subarray(newline + 1, lineEnd));
+        if (newline === -1 && position > 0) {
+          break;
+        }
+
+        const line = Buffer.concat(lineParts).toString('utf8').trim();
+        lineParts = [];
+        lineEnd = newline;
+        if (!line) {
+          continue;
+        }
+
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        yield parsed;
+      }
+    }
+  } finally {
+    await file.close();
+  }
 }
 
 // ---------------------------

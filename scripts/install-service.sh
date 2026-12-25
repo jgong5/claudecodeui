@@ -85,7 +85,10 @@ export WORKSPACES_ROOT=$(printf %q "$WORKSPACES_ROOT")
 # 0 = never time out held background work: the Claude process lives until its work is done or /exit.
 export BG_WAIT_CEILING_MS=0
 cd ~
-exec "$BIN/cloudcli" start
+# A crash ends every session in the service, and Node's default heap (about 4 GB)
+# is within reach of a few very large transcripts. A flag, not NODE_OPTIONS, so
+# the processes the service starts keep their own limit.
+exec node --max-old-space-size=16384 "$BIN/cloudcli" start
 EOF
 chmod +x "$HOME/.cloudcli/start.sh"
 
