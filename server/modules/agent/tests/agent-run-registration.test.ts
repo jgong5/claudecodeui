@@ -330,6 +330,9 @@ test('a non-streaming run answers with the assistant\'s replies, its token usage
   await withIsolatedDatabase(async () => {
     const dependencies = createDependencies(async (_command, _options, writer) => {
       writer.send(createNormalizedMessage({ kind: 'session_created', provider: 'claude', sessionId: 'native-7', newSessionId: 'native-7' }));
+      // A compaction's rows are assistant text for the chat, but no reply of the assistant's.
+      writer.send(createNormalizedMessage({ kind: 'text', provider: 'claude', sessionId: 'native-7', role: 'assistant', content: 'Compacted · auto', compact: { phase: 'done' } }));
+      writer.send(createNormalizedMessage({ kind: 'text', provider: 'claude', sessionId: 'native-7', role: 'assistant', content: 'Summary', isCompactSummary: true }));
       writer.send(createNormalizedMessage({ kind: 'text', provider: 'claude', sessionId: 'native-7', role: 'assistant', content: 'pong' }));
       writer.send(createNormalizedMessage({
         kind: 'status', text: 'token_budget', provider: 'claude', sessionId: 'native-7',

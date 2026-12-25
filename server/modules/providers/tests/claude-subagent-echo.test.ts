@@ -23,3 +23,11 @@ test('subagent tool traffic is kept', () => {
     false,
   );
 });
+
+test('the summary of a subagent compaction is dropped, the session one is kept', () => {
+  const summary = { kind: 'text', role: 'assistant', isCompactSummary: true, content: 'Summary' };
+
+  assert.equal(isSubagentPromptEcho({ ...summary, parentToolUseId: 'toolu_1' }), true);
+  assert.equal(isSubagentPromptEcho(summary), false);
+  assert.equal(isSubagentPromptEcho({ kind: 'text', role: 'assistant', parentToolUseId: 'toolu_1', content: 'Reply' }), false);
+});

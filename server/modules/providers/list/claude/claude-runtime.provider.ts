@@ -621,11 +621,14 @@ function transformMessage(sdkMessage: AnyRecord): AnyRecord {
  * thread and stacks a second copy of the prompt right below the Agent tool card
  * that already displays it. It also disappears on reload, because the transcript
  * keeps that turn in the subagent's sidechain rather than the session file.
+ * The summary of a subagent's own compaction is a user row there too, though it
+ * normalizes to assistant text, so it is dropped with it.
  * @param {Object} message - Normalized message about to be sent to the client
  * @returns {boolean}
  */
 export function isSubagentPromptEcho(message: AnyRecord | null | undefined) {
-  return Boolean(message?.parentToolUseId) && message?.role === 'user' && message?.kind === 'text';
+  return Boolean(message?.parentToolUseId) && message?.kind === 'text'
+    && (message?.role === 'user' || message?.isCompactSummary === true);
 }
 
 function readNumber(value: unknown) {

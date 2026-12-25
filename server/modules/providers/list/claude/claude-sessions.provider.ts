@@ -1042,15 +1042,31 @@ function isInternalContent(content: string): boolean {
   return INTERNAL_CONTENT_PREFIXES.some((prefix) => content.startsWith(prefix));
 }
 
+/** The CLI's fixed opening of a compaction summary, with the notice it can put on the lines above. */
+const COMPACT_SUMMARY_OPENING =
+  /^(?:<artifact-content-authored-by-others\/>\n.*\n)?This session is being continued from a previous conversation/;
+
 /**
- * True for the summary a compaction leaves behind. The transcript flags it; the
- * live stream only says `isSynthetic`, which other injected rows share, so there
- * the CLI's fixed opening has to tell it apart.
+ * Returns the summary a compaction leaves behind, or null for any other row.
+ *
+ * The transcript flags it. The live stream only says `isSynthetic`, which other
+ * injected rows share, so there the opening has to tell it apart. Its content is
+ * a string after `/compact` and a list of text blocks after an automatic one.
  */
-function isCompactSummaryRow(raw: AnyRecord, text: string): boolean {
-  return raw.isCompactSummary === true
-    || (raw.isSynthetic === true
-      && text.startsWith('This session is being continued from a previous conversation'));
+function readCompactSummary(raw: AnyRecord): string | null {
+  if (raw.isCompactSummary !== true && raw.isSynthetic !== true) {
+    return null;
+  }
+
+  const content = raw.message?.content;
+  const text = Array.isArray(content)
+    ? content.map((part: AnyRecord) => (part?.type === 'text' ? part.text : '')).filter(Boolean).join('\n')
+    : content;
+  if (typeof text !== 'string' || !text.trim()) {
+    return null;
+  }
+
+  return raw.isCompactSummary === true || COMPACT_SUMMARY_OPENING.test(text) ? text : null;
 }
 
 /**
@@ -1536,6 +1552,23 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     }
 
     if (raw.message?.role === 'user' && raw.message?.content && raw.isMeta !== true) {
+      // Claude stores a compaction's summary as a "user" row so the CLI can
+      // resume with it in context. The user did not write it, so it is read as
+      // assistant text, which the client folds into the compaction's own row.
+      const compactSummary = readCompactSummary(raw);
+      if (compactSummary) {
+        return [createNormalizedMessage({
+          id: baseId,
+          sessionId,
+          timestamp: ts,
+          provider: PROVIDER,
+          kind: 'text',
+          role: 'assistant',
+          content: compactSummary,
+          isCompactSummary: true,
+        })];
+      }
+
       if (Array.isArray(raw.message.content)) {
         // Image attachments sent through the SDK are persisted as base64
         // `image` blocks next to the prompt text. Collect them so the UI can
@@ -1633,28 +1666,6 @@ export class ClaudeSessionsProvider implements IProviderSessions {
         }
       } else if (typeof raw.message.content === 'string') {
         const text = raw.message.content;
-
-        /**
-         * Claude stores compact summaries as synthetic "user" rows so the CLI
-         * can resume the next session turn with the summary in-context.
-         *
-         * For the web UI this is much more useful as assistant-authored summary
-         * text; otherwise it is both filtered by the generic internal-prefix
-         * check and visually mislabeled as a user message.
-         */
-        if (isCompactSummaryRow(raw, text) && text.trim()) {
-          messages.push(createNormalizedMessage({
-            id: baseId,
-            sessionId,
-            timestamp: ts,
-            provider: PROVIDER,
-            kind: 'text',
-            role: 'assistant',
-            content: text,
-            isCompactSummary: true,
-          }));
-          return messages;
-        }
 
         /**
          * Local slash commands are serialized as tagged text even though they
