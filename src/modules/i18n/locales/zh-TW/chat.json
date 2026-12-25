@@ -325,6 +325,9 @@
     "cancel": "取消排程訊息",
     "dismiss": "關閉失敗提示"
   },
+  "misc": {
+    "peerMessage": "來自 {{name}} 的訊息"
+  },
   "modelLibrary": {
     "effortLevels": "推理等級",
     "effortLevelsHint": "選擇此模型支援的推理強度等級。若未選擇任何等級，將無法在輸入框中為此模型選擇等級。",
