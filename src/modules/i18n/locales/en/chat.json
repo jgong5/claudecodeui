@@ -393,6 +393,7 @@
     "trigger": "Export conversation",
     "heading": "Export as",
     "untitled": "Conversation",
+    "failed": "The conversation could not be exported. Please try again.",
     "html": {
       "label": "Web page (.html)",
       "description": "Self-contained, looks like the app, prints to PDF."

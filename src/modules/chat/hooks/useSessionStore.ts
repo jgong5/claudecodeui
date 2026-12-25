@@ -52,6 +52,8 @@ export type SessionSlot = {
 
 const EMPTY: NormalizedMessage[] = [];
 const SESSION_HISTORY_REQUEST_TIMEOUT_MS = 30_000;
+/** The whole history also reads what every agent of the session did, which takes over 30 s for thousands of them. */
+const FULL_SESSION_HISTORY_REQUEST_TIMEOUT_MS = 180_000;
 
 function createEmptySlot(): SessionSlot {
   return {
@@ -100,7 +102,9 @@ async function requestSessionHistoryPage(
   options: SessionMessagesRequestOptions,
 ): Promise<SessionHistoryPage> {
   const response = await api.providers.sessionMessages(sessionId, options, {
-    signal: AbortSignal.timeout(SESSION_HISTORY_REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(
+      options.limit === null ? FULL_SESSION_HISTORY_REQUEST_TIMEOUT_MS : SESSION_HISTORY_REQUEST_TIMEOUT_MS,
+    ),
   });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
 
@@ -587,6 +591,9 @@ export function useSessionStore() {
    *
    * Provider and project metadata are resolved server-side from `sessionId`.
    * The endpoint returns the standard `{ success, data }` envelope.
+   *
+   * Resolves to null when nothing was loaded: the request failed (the slot's
+   * status is then `error`) or `canRequest` called it off.
    */
   const fetchFromServer = useCallback(async (
     sessionId: string,
@@ -631,7 +638,7 @@ export function useSessionStore() {
         console.error(`[SessionStore] fetch failed for ${sessionId}:`, error);
         slot.status = 'error';
         notify(sessionId);
-        return slot;
+        return null;
       }
     });
   }, [getSlot, notify]);

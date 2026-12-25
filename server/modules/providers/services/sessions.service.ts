@@ -185,6 +185,7 @@ async function readClearedContextSegment(
     projectPath,
     providerSessionId: segment.providerSessionId,
     transcriptPath: segment.jsonlPath ?? undefined,
+    deferSubagentActivity: true,
   });
 
   // A reader that parses a per-session file cannot find this part without its
@@ -261,6 +262,7 @@ async function readCurrentContextHistory(
       offset: 0,
       projectPath,
       providerSessionId,
+      deferSubagentActivity: true,
     }),
   });
 
@@ -282,6 +284,7 @@ async function readCurrentContextHistory(
       offset: requestedOffset,
       projectPath,
       providerSessionId,
+      deferSubagentActivity: true,
     });
   }
 
@@ -292,6 +295,30 @@ async function readCurrentContextHistory(
       sessionId,
     })),
   };
+}
+
+/**
+ * Fills in what the agents spawned by one page of rows did. Done last, on the
+ * rows about to be returned, so that a page costs the agents it shows and not
+ * every agent the session ever spawned.
+ */
+async function attachPageSubagentActivity(
+  session: { provider: string; provider_session_id: string | null; jsonl_path: string | null },
+  clearedSegments: ClearedContextSegment[],
+  messages: NormalizedMessage[],
+): Promise<NormalizedMessage[]> {
+  const providerSessions = providerRegistry.resolveProvider(session.provider as LLMProvider).sessions;
+  if (!providerSessions.attachSubagentActivity) {
+    return messages;
+  }
+
+  const transcripts = [
+    { transcriptPath: session.jsonl_path, providerSessionId: session.provider_session_id },
+    ...clearedSegments.map((segment) => ({ transcriptPath: segment.jsonlPath, providerSessionId: segment.providerSessionId })),
+  ].filter((transcript): transcript is { transcriptPath: string; providerSessionId: string } => (
+    Boolean(transcript.transcriptPath && transcript.providerSessionId)
+  ));
+  return providerSessions.attachSubagentActivity(messages, transcripts);
 }
 
 export const sessionsService = {
@@ -368,7 +395,7 @@ export const sessionsService = {
       // The schedule is read from the transcript, since only the runtime's
       // own processes report theirs.
       const crons = listScheduledPrompts(
-        (await sessionsService.fetchHistory(live.sessionId)).messages,
+        (await sessionsService.fetchHistory(live.sessionId, { deferSubagentActivity: true })).messages,
         live.startedAt,
         Date.now(),
       );
@@ -784,7 +811,7 @@ export const sessionsService = {
 
   async fetchHistory(
     sessionId: string,
-    options: Pick<FetchHistoryOptions, 'limit' | 'offset'> = {},
+    options: Pick<FetchHistoryOptions, 'limit' | 'offset' | 'deferSubagentActivity'> = {},
   ): Promise<FetchHistoryResult> {
     const session = sessionsDb.getSessionById(sessionId);
     if (!session) {
@@ -802,6 +829,9 @@ export const sessionsService = {
     // A session whose context was cleared reads as one conversation: every
     // earlier part, each closed by its marker, then whatever has run since.
     const clearedSegments = sessionsDb.getClearedContextSegments(sessionId);
+    const finishPage = async (page: NormalizedMessage[]) => (
+      options.deferSubagentActivity ? page : attachPageSubagentActivity(session, clearedSegments, page)
+    );
     if (clearedSegments.length > 0) {
       const messages: NormalizedMessage[] = [];
       for (const segment of clearedSegments) {
@@ -820,7 +850,7 @@ export const sessionsService = {
 
       const { page, hasMore } = sliceTailPage(messages, requestedLimit, Math.max(0, requestedOffset));
       return {
-        messages: page.map((message) => ({ ...message, sessionId })),
+        messages: await finishPage(page.map((message) => ({ ...message, sessionId }))),
         total: messages.length,
         hasMore,
         offset: requestedOffset,
@@ -829,7 +859,8 @@ export const sessionsService = {
       };
     }
 
-    return readCurrentContextHistory(session, requestedLimit, requestedOffset);
+    const history = await readCurrentContextHistory(session, requestedLimit, requestedOffset);
+    return { ...history, messages: await finishPage(history.messages) };
   },
 
   /**

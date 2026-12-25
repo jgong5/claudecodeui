@@ -265,6 +265,18 @@ export interface IProviderSessions {
   fetchHistory(sessionId: string, options?: FetchHistoryOptions): Promise<FetchHistoryResult>;
 
   /**
+   * Returns the rows with what their spawned agents did filled in, for rows
+   * read with `deferSubagentActivity`. `transcripts` are the transcripts the
+   * rows came from: a conversation whose context was cleared has several, and
+   * an agent's record lies beside the one that launched it. Rows are copied,
+   * not changed, since the caller may hold them in a cache.
+   */
+  attachSubagentActivity?(
+    messages: NormalizedMessage[],
+    transcripts: Array<{ transcriptPath: string; providerSessionId: string }>,
+  ): Promise<NormalizedMessage[]>;
+
+  /**
    * Resolves where a conversation must resume from so that the turn identified
    * by `anchorId`, and everything after it, is replaced.
    *

@@ -1,6 +1,4 @@
-import fs from 'node:fs';
 import path from 'node:path';
-import readline from 'node:readline';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import type { SessionNameSource } from '@/modules/database/index.js';
@@ -9,6 +7,7 @@ import {
   extractFirstValidJsonlData,
   findFilesRecursivelyModifiedAfter,
   normalizeSessionName,
+  readFileLines,
   readFileTimestamps,
   resolveClaudeDataDirectory,
 } from '@/shared/utils.js';
@@ -254,16 +253,14 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     sessionId: string
   ): Promise<TranscriptTitles> {
     try {
-      // Line by line: this runs on every change to a transcript, which can be
-      // hundreds of megabytes, and a few of them held whole exhaust the heap.
-      const lineReader = readline.createInterface({ input: fs.createReadStream(filePath), crlfDelay: Infinity });
-
       let foundCustomTitle: string | undefined;
       let foundAiTitle: string | undefined;
       let foundLastPrompt: string | undefined;
       const computedTitles: string[] = [];
 
-      for await (const line of lineReader) {
+      // Line by line: this runs on every change to a transcript, which can be
+      // hundreds of megabytes, and a few of them held whole exhaust the heap.
+      for await (const line of readFileLines(filePath)) {
         if (!TITLE_ROW.test(line)) {
           continue;
         }

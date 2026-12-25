@@ -69,6 +69,7 @@ export default function ChatExportMenu({
       });
     } catch (error) {
       console.error('Failed to export conversation:', error);
+      alert(t('export.failed', { defaultValue: 'The conversation could not be exported. Please try again.' }));
     } finally {
       setBusyFormat(null);
     }
