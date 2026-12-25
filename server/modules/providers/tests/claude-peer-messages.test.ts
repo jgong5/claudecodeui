@@ -62,3 +62,14 @@ test('other injected rows stay hidden, and a user message is not marked', () => 
   assert.equal(typed.peerSender, undefined);
   assert.equal(typed.transcriptAnchorId, 'peer-row');
 });
+
+test('the result of a turn a peer message started is not that message again', () => {
+  // The SDK stamps a turn's `result` with the origin of what started it.
+  assert.deepEqual(provider.normalizeMessage({
+    type: 'result',
+    subtype: 'success',
+    uuid: 'result-row',
+    result: 'done',
+    origin,
+  }, SESSION_ID), []);
+});

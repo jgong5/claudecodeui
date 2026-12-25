@@ -1417,7 +1417,8 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     // `origin` states its sender and its text without the envelope the CLI puts
     // around it; a message that is not exactly one envelope has no `body`.
     const attachment = raw.type === 'attachment' ? readObjectRecord(raw.attachment) : null;
-    const origin = readObjectRecord(attachment ? attachment.origin : raw.origin);
+    // Only a user row's own: a turn's `result` carries the origin of what started it.
+    const origin = readObjectRecord(attachment ? attachment.origin : raw.type === 'user' ? raw.origin : null);
     if (origin?.kind === 'peer') {
       const content = origin.body ?? attachment?.prompt ?? raw.message?.content;
       if (typeof content === 'string' && content.trim()) {
