@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import nodeFs from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,6 +8,9 @@ import test from 'node:test';
 import { closeConnection, initializeDatabase, sessionsDb } from '@/modules/database/index.js';
 import { ClaudeSessionsProvider } from '@/modules/providers/list/claude/claude-sessions.provider.js';
 import { ClaudeSessionSynchronizer } from '@/modules/providers/list/claude/claude-session-synchronizer.provider.js';
+import { providerRegistry } from '@/modules/providers/provider.registry.js';
+import { sessionsService } from '@/modules/providers/services/sessions.service.js';
+import type { NormalizedMessage } from '@/shared/types.js';
 import { buildLookupMap, extractFirstValidJsonlData } from '@/shared/utils.js';
 
 // These tests fake the home folder; an inherited CLAUDE_CONFIG_DIR would send Claude's data folder elsewhere.
@@ -217,6 +220,70 @@ test('Claude history attaches a subagent transcript stored under the session dir
       assert.equal(agentRow.subagentTools?.[1].toolResult?.content, '{"name":"repo"}');
     });
   } finally {
+    await rm(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('a page of history reads only the agents it shows, and reads them again each time', { concurrency: false }, async () => {
+  const tempRoot = await mkdtemp(path.join(os.tmpdir(), 'claude-subagent-page-'));
+  const claude = providerRegistry.resolveProvider('claude').sessions;
+  const attach = claude.attachSubagentActivity;
+  const attachedTo: string[][] = [];
+  claude.attachSubagentActivity = function record(messages, transcripts) {
+    attachedTo.push(messages.map((message) => message.id));
+    return attach!.call(this, messages, transcripts);
+  };
+
+  try {
+    const parentPath = await writeClaudeSubagentSession(tempRoot);
+    await appendFile(parentPath, `${JSON.stringify({
+      type: 'assistant',
+      uuid: 'closing-reply',
+      sessionId: SESSION_ID,
+      timestamp: '2026-08-21T10:06:00.000Z',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'All done.' }] },
+    })}\n`);
+
+    await withIsolatedDatabase(async () => {
+      const now = new Date().toISOString();
+      sessionsDb.createSession(SESSION_ID, 'claude', tempRoot, 'Subagent session', now, now, parentPath);
+      const agentRowOf = (messages: NormalizedMessage[]) => messages.find((message) => message.toolId === AGENT_TOOL_USE_ID && message.kind === 'tool_use');
+
+      const lastRow = await sessionsService.fetchHistory(SESSION_ID, { limit: 1, offset: 0 });
+      assert.deepEqual(lastRow.messages.map((message) => message.content), ['All done.']);
+      assert.deepEqual(attachedTo, [lastRow.messages.map((message) => message.id)]);
+
+      const all = await sessionsService.fetchHistory(SESSION_ID);
+      assert.equal(agentRowOf(all.messages)?.subagentTools?.length, 2);
+      assert.equal(agentRowOf(all.messages)?.subagent?.type, 'Explore');
+      assert.equal(agentRowOf(all.messages)?.subagent?.status, 'completed');
+
+      // The session's own transcript has not changed, so its rows come from the
+      // cache; the agent's newer step must show all the same.
+      await appendFile(path.join(tempRoot, SESSION_ID, 'subagents', `agent-${AGENT_ID}.jsonl`), `${JSON.stringify({
+        type: 'assistant',
+        isSidechain: true,
+        agentId: AGENT_ID,
+        timestamp: '2026-08-21T10:00:32.000Z',
+        message: { role: 'assistant', model: 'claude-opus-5', content: [{ type: 'text', text: 'One more thing.' }] },
+      })}\n`);
+      assert.equal(agentRowOf((await sessionsService.fetchHistory(SESSION_ID)).messages)?.subagentTools?.length, 3);
+
+      // The running-sessions poll wants the rows alone.
+      attachedTo.length = 0;
+      const bare = await sessionsService.fetchHistory(SESSION_ID, { deferSubagentActivity: true });
+      assert.equal(agentRowOf(bare.messages)?.subagentTools, undefined);
+      assert.equal(agentRowOf(bare.messages)?.subagent?.status, 'completed');
+      assert.deepEqual(attachedTo, []);
+
+      // Above a cleared context the agent is still found, beside its own transcript.
+      await sessionsService.clearSessionContext(SESSION_ID);
+      const cleared = await sessionsService.fetchHistory(SESSION_ID);
+      assert.equal(cleared.messages.at(-1)?.contextCleared, true);
+      assert.equal(agentRowOf(cleared.messages)?.subagentTools?.length, 3);
+    });
+  } finally {
+    claude.attachSubagentActivity = attach;
     await rm(tempRoot, { recursive: true, force: true });
   }
 });

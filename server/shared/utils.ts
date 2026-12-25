@@ -1439,6 +1439,51 @@ export async function extractFirstValidJsonlData<T>(
   return null;
 }
 
+const LINE_CHUNK_BYTES = 1024 * 1024;
+
+/**
+ * Yields a UTF-8 text file's lines, first to last, without their newline.
+ *
+ * For readers that go through a whole transcript, which can be hundreds of
+ * megabytes: `readline` spends far longer splitting such a file than parsing
+ * its rows takes, so this splits the bytes and decodes one line at a time.
+ * A `\r` before the newline is kept, which `JSON.parse` ignores. Throws when
+ * the file cannot be read.
+ */
+export async function* readFileLines(filePath: string): AsyncGenerator<string> {
+  const file = await open(filePath, 'r');
+  try {
+    // The pieces read so far of a line whose newline has not been reached.
+    let lineParts: Buffer[] = [];
+
+    for (;;) {
+      const buffer = Buffer.allocUnsafe(LINE_CHUNK_BYTES);
+      const { bytesRead } = await file.read(buffer, 0, buffer.length, null);
+      if (bytesRead === 0) {
+        break;
+      }
+
+      const chunk = buffer.subarray(0, bytesRead);
+      let lineStart = 0;
+      for (let newline = chunk.indexOf(0x0a); newline !== -1; newline = chunk.indexOf(0x0a, lineStart)) {
+        const lineEnd = chunk.subarray(lineStart, newline);
+        yield (lineParts.length > 0 ? Buffer.concat([...lineParts, lineEnd]) : lineEnd).toString('utf8');
+        lineParts = [];
+        lineStart = newline + 1;
+      }
+      if (lineStart < chunk.length) {
+        lineParts.push(chunk.subarray(lineStart));
+      }
+    }
+
+    if (lineParts.length > 0) {
+      yield Buffer.concat(lineParts).toString('utf8');
+    }
+  } finally {
+    await file.close();
+  }
+}
+
 const JSONL_TAIL_CHUNK_BYTES = 64 * 1024;
 
 /**

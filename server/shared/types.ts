@@ -968,6 +968,15 @@ export type FetchHistoryOptions = {
   offset?: number;
   providerSessionId?: string;
   transcriptPath?: string;
+  /**
+   * Leaves out what each spawned agent did (`subagentTools`, and the parts of
+   * `subagent` only the agent's own transcript names). A long session has
+   * thousands of agents and gigabytes of their transcripts, so a caller that
+   * shows one page, or none, reads them afterwards for the rows it returns
+   * (`IProviderSessions.attachSubagentActivity`). Ignored by providers without
+   * that method.
+   */
+  deferSubagentActivity?: boolean;
 };
 
 /**
