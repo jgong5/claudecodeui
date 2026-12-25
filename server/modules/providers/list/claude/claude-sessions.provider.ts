@@ -1043,6 +1043,17 @@ function isInternalContent(content: string): boolean {
 }
 
 /**
+ * True for the summary a compaction leaves behind. The transcript flags it; the
+ * live stream only says `isSynthetic`, which other injected rows share, so there
+ * the CLI's fixed opening has to tell it apart.
+ */
+function isCompactSummaryRow(raw: AnyRecord, text: string): boolean {
+  return raw.isCompactSummary === true
+    || (raw.isSynthetic === true
+      && text.startsWith('This session is being continued from a previous conversation'));
+}
+
+/**
  * Claude wraps local slash-command metadata in lightweight XML-like tags inside
  * a plain string payload. We intentionally parse only the small tag surface we
  * care about instead of introducing a generic XML parser for untrusted history.
@@ -1607,7 +1618,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
          * text; otherwise it is both filtered by the generic internal-prefix
          * check and visually mislabeled as a user message.
          */
-        if (raw.isCompactSummary === true && text.trim()) {
+        if (isCompactSummaryRow(raw, text) && text.trim()) {
           messages.push(createNormalizedMessage({
             id: baseId,
             sessionId,

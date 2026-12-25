@@ -99,3 +99,25 @@ test('the summary keeps its flag, so the client can fold it into the row', () =>
   assert.equal(row.role, 'assistant');
   assert.equal(row.isCompactSummary, true);
 });
+
+test('the live stream leaves the flag off, and its summary is recognized anyway', () => {
+  const content = 'This session is being continued from a previous conversation that ran out of context.';
+  const [live] = provider.normalizeMessage({
+    type: 'user',
+    isSynthetic: true,
+    isReplay: false,
+    message: { role: 'user', content },
+  }, SESSION_ID);
+
+  assert.equal(live.role, 'assistant');
+  assert.equal(live.isCompactSummary, true);
+
+  // The same words typed by the user are the user's own message.
+  const [typed] = provider.normalizeMessage({
+    type: 'user',
+    message: { role: 'user', content },
+  }, SESSION_ID);
+
+  assert.equal(typed.role, 'user');
+  assert.equal(typed.isCompactSummary, undefined);
+});
