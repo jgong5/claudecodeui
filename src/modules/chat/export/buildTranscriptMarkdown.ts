@@ -125,6 +125,11 @@ export function buildTranscriptMarkdown(input: BuildTranscriptMarkdownInput): st
       continue;
     }
 
+    if (message.peerSender) {
+      sections.push(`### Message from ${message.peerSender}`, '', readString(message.content));
+      continue;
+    }
+
     if (message.isThinking) {
       sections.push(`### ${providerLabel} — thinking`, '', readString(message.content));
       continue;

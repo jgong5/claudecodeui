@@ -452,6 +452,8 @@ export type ChatMessage = {
   compactSummary?: string;
   /** Set on the row marking where the session's context was cleared, so it is drawn as a divider. */
   contextCleared?: boolean;
+  /** The sender's name, on a message another session or agent sent to this one; it is drawn as one folded row. */
+  peerSender?: string;
   isSubagentContainer?: boolean;
   /** The agent this row spawned, when it spawned one. Its presence is what makes a row a subagent container. */
   subagent?: SubagentInfo;
@@ -657,6 +659,8 @@ export type NormalizedMessage = {
   compact?: CompactionInfo;
   /** Set by the server on the row marking where the session's context was cleared. */
   contextCleared?: boolean;
+  /** Set by the provider on a message another session or agent sent to this one: the sender's name. */
+  peerSender?: string;
   images?: Array<{ path?: string; data?: string; name?: string }>;
   files?: Array<{ path?: string; name?: string; mimeType?: string; size?: number }>;
   toolName?: string;

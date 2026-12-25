@@ -1,6 +1,6 @@
 import { memo, useCallback, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Bot, GitBranchIcon, PencilIcon, XIcon } from 'lucide-react';
+import { Bot, ChevronRight, GitBranchIcon, PencilIcon, XIcon } from 'lucide-react';
 
 import type { ChatMessage, ClaudePermissionSuggestion, PermissionGrantResult, LLMProvider,DiffLine,Project } from '@/shared/types';
 import { formatMessageTime, formatUsageLimitText, stripProposedPlanEnvelope } from '@/modules/chat/utils/chatFormatting';
@@ -287,6 +287,24 @@ const MessageComponent = memo(({ message, prevMessage, createDiff, onFileOpen, s
             </details>
           )}
         </div>
+      ) : message.peerSender ? (
+        /* A message from another session or agent: one line, its text folded into it */
+        <details className="group w-full">
+          <summary className="flex cursor-pointer list-none items-center gap-2 py-0.5 text-xs text-gray-500 hover:text-foreground dark:text-gray-400 [&::-webkit-details-marker]:hidden">
+            <ChevronRight className="h-3 w-3 flex-shrink-0 transition-transform group-open:rotate-90" />
+            <span className="max-w-[60%] flex-shrink-0 truncate">
+              {t('misc.peerMessage', { name: message.peerSender, defaultValue: 'Message from {{name}}' })}
+            </span>
+            <span dir="auto" className="min-w-0 truncate opacity-70 group-open:hidden">
+              {String(message.content || '').slice(0, 200)}
+            </span>
+          </summary>
+          <div className="ml-5 mt-1">
+            <Markdown className="prose prose-sm prose-gray max-w-none font-serif dark:prose-invert">
+              {message.content}
+            </Markdown>
+          </div>
+        </details>
       ) : message.isTaskNotification ? (
         /* Compact task notification on the left */
         <div className="w-full">

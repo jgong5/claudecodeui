@@ -585,6 +585,12 @@ export type NormalizedMessage = {
    * two parts of a conversation, never read from a provider transcript.
    */
   contextCleared?: boolean;
+  /**
+   * Set on a message another session or agent sent to this one: the sender's
+   * name. The row keeps `role: 'user'`, since it is input to the model and
+   * starts a turn, but no person typed it and it is no place to edit from.
+   */
+  peerSender?: string;
   images?: unknown;
   /** Non-image files attached to a user turn after provider history normalization. */
   files?: unknown;

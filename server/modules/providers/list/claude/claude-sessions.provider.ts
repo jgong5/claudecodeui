@@ -1385,7 +1385,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     const anchorId = raw?.type !== 'attachment' && typeof raw?.uuid === 'string' && raw.uuid ? raw.uuid : null;
     if (anchorId) {
       for (const message of messages) {
-        if (message.role === 'user') {
+        if (message.role === 'user' && !message.peerSender) {
           message.transcriptAnchorId = anchorId;
         }
       }
@@ -1411,6 +1411,31 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     const ts = raw.timestamp || new Date().toISOString();
     const baseId = raw.uuid || generateMessageId('claude');
 
+    // A message from another session or agent. It starts a turn as a user row
+    // (`isMeta` on disk, unmarked live) or joins a running one as an attachment,
+    // and is read here, before those branches hide it or take it for the user's.
+    // `origin` states its sender and its text without the envelope the CLI puts
+    // around it; a message that is not exactly one envelope has no `body`.
+    const attachment = raw.type === 'attachment' ? readObjectRecord(raw.attachment) : null;
+    // Only a user row's own: a turn's `result` carries the origin of what started it.
+    const origin = readObjectRecord(attachment ? attachment.origin : raw.type === 'user' ? raw.origin : null);
+    if (origin?.kind === 'peer') {
+      const content = origin.body ?? attachment?.prompt ?? raw.message?.content;
+      if (typeof content === 'string' && content.trim()) {
+        return [createNormalizedMessage({
+          // `source_uuid` is the id the live copy carried, as for a steered message.
+          id: attachment?.source_uuid || baseId,
+          sessionId,
+          timestamp: ts,
+          provider: PROVIDER,
+          kind: 'text',
+          role: 'user',
+          content,
+          peerSender: origin.name || origin.from || 'unknown',
+        })];
+      }
+    }
+
     // A message steered into a running turn that Claude read at a tool-call
     // boundary is stored as a `queued_command` attachment of that turn rather
     // than as a user row. It reads as the user's message, at the point Claude
@@ -1419,7 +1444,6 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     // `commandMode` other than `prompt` (task notifications and the like) is
     // the CLI talking to itself, not the user.
     if (raw.type === 'attachment') {
-      const attachment = readObjectRecord(raw.attachment);
       const commandMode = attachment?.commandMode ?? 'prompt';
       if (attachment?.type === 'queued_command' && commandMode === 'prompt' && attachment.prompt) {
         return this.normalizeMessageRows({

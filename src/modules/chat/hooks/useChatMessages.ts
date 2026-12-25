@@ -385,6 +385,7 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
       transcriptAnchorId: msg.transcriptAnchorId,
       compact: msg.compact,
       contextCleared: msg.contextCleared,
+      peerSender: msg.peerSender,
       // Set by the provider only on an assistant reply, and only when it knows
       // which model produced it, so every other row simply carries undefined.
       model: msg.model,
@@ -404,7 +405,15 @@ export function normalizedToChatMessages(messages: NormalizedMessage[]): ChatMes
         const files = Array.isArray(msg.files) && msg.files.length > 0 ? msg.files : undefined;
         if (!content.trim() && !images && !files) break;
 
-        if (msg.role === 'user') {
+        if (msg.peerSender) {
+          // Input to the model, but not the user's: never a user bubble.
+          converted.push({
+            type: 'assistant',
+            content,
+            timestamp: msg.timestamp,
+            ...sharedMetadata,
+          });
+        } else if (msg.role === 'user') {
           // Parse task notifications
           const taskNotif = parseTaskNotification(content);
           if (taskNotif) {
