@@ -1119,7 +1119,8 @@ export function useChatSessionState({
    *
    * Export needs every message; the screen does not. Keeping those separate is
    * why exporting a long conversation no longer silently produces a file
-   * containing only its last page.
+   * containing only its last page. It throws when that load fails, so that
+   * what is on screen is never exported as the whole conversation.
    */
   const loadFullTranscript = useCallback(async (): Promise<ChatMessage[]> => {
     const sessionId = activeSessionIdRef.current;
@@ -1127,11 +1128,14 @@ export function useChatSessionState({
       return [];
     }
 
-    await sessionStore.fetchFromServer(sessionId, {
+    const slot = await sessionStore.fetchFromServer(sessionId, {
       limit: null,
       offset: 0,
       canRequest: () => activeSessionIdRef.current === sessionId,
     });
+    if (!slot) {
+      throw new Error('The full transcript could not be loaded.');
+    }
 
     // The whole transcript is loaded (`limit: null`), so there is no older
     // page left to protect a pair against: `hasOlder` is false here even
