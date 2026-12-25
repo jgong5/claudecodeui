@@ -569,9 +569,12 @@ export function createAgentRouter(dependencies: AgentRouterDependencies): expres
      * produced. (Earlier versions filtered a `claude-response` shape no
      * runtime has emitted since the providers were unified, so this was
      * always empty.)
+     * The rows of a compaction are assistant text too, but not replies.
      */
     getAssistantMessages() {
-      return this.messages.filter((msg) => msg && msg.kind === 'text' && msg.role === 'assistant');
+      return this.messages.filter((msg) => (
+        msg && msg.kind === 'text' && msg.role === 'assistant' && !msg.compact && !msg.isCompactSummary
+      ));
     }
 
     /**
