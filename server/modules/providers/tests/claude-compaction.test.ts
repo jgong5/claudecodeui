@@ -101,23 +101,48 @@ test('the summary keeps its flag, so the client can fold it into the row', () =>
 });
 
 test('the live stream leaves the flag off, and its summary is recognized anyway', () => {
-  const content = 'This session is being continued from a previous conversation that ran out of context.';
-  const [live] = provider.normalizeMessage({
+  const text = 'This session is being continued from a previous conversation that ran out of context.';
+  // As CLI 2.1.355 sends it: a string after `/compact`, blocks after an automatic compaction.
+  const shapes = { manual: text, automatic: [{ type: 'text', text }] };
+
+  for (const [name, content] of Object.entries(shapes)) {
+    const rows = provider.normalizeMessage({
+      type: 'user',
+      isSynthetic: true,
+      message: { role: 'user', content },
+    }, SESSION_ID);
+
+    assert.equal(rows.length, 1, name);
+    assert.equal(rows[0].role, 'assistant', name);
+    assert.equal(rows[0].isCompactSummary, true, name);
+    assert.equal(rows[0].content, text, name);
+
+    // The same words typed by the user are the user's own message.
+    const [typed] = provider.normalizeMessage({ type: 'user', message: { role: 'user', content } }, SESSION_ID);
+    assert.equal(typed.role, 'user', name);
+    assert.equal(typed.isCompactSummary, undefined, name);
+  }
+});
+
+test('a summary under the notice about content others wrote is still a summary', () => {
+  const [row] = provider.normalizeMessage({
     type: 'user',
     isSynthetic: true,
-    isReplay: false,
-    message: { role: 'user', content },
+    message: {
+      role: 'user',
+      content: '<artifact-content-authored-by-others/>\nSome of it is not yours.\nThis session is being continued from a previous conversation that ran out of context.',
+    },
   }, SESSION_ID);
 
-  assert.equal(live.role, 'assistant');
-  assert.equal(live.isCompactSummary, true);
+  assert.equal(row.isCompactSummary, true);
+});
 
-  // The same words typed by the user are the user's own message.
-  const [typed] = provider.normalizeMessage({
+test('another synthetic row is not taken for a summary', () => {
+  const [row] = provider.normalizeMessage({
     type: 'user',
-    message: { role: 'user', content },
+    isSynthetic: true,
+    message: { role: 'user', content: [{ type: 'text', text: 'Continue from where you left off.' }] },
   }, SESSION_ID);
 
-  assert.equal(typed.role, 'user');
-  assert.equal(typed.isCompactSummary, undefined);
+  assert.equal(row.isCompactSummary, undefined);
 });
