@@ -134,3 +134,47 @@ test('a synchronizeSessions call after the shared scan settles starts a new scan
     }
   });
 });
+
+test('changes to a file being indexed share one more read of it, after the running one', async () => {
+  const originalResolveProvider = providerRegistry.resolveProvider;
+  const reads: Array<{ filePath: string; finish: (sessionId: string) => void; fail: (error: Error) => void }> = [];
+  providerRegistry.resolveProvider = () => ({
+    sessionSynchronizer: {
+      synchronizeFile: (filePath: string) => new Promise<string>((finish, fail) => {
+        reads.push({ filePath, finish, fail });
+      }),
+    },
+  }) as unknown as IProvider;
+  const sync = (filePath: string) => sessionSynchronizerService.synchronizeProviderFile('claude', filePath);
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  try {
+    const first = sync('/a.jsonl');
+    const second = sync('/a.jsonl');
+    const third = sync('/a.jsonl');
+    const other = sync('/b.jsonl');
+    await settle();
+    assert.deepEqual(reads.map((read) => read.filePath), ['/a.jsonl', '/b.jsonl']);
+
+    // A failed read does not cancel the one waiting behind it.
+    reads[0].fail(new Error('unreadable'));
+    await assert.rejects(first, /unreadable/);
+    await settle();
+    assert.deepEqual(reads.map((read) => read.filePath), ['/a.jsonl', '/b.jsonl', '/a.jsonl']);
+
+    reads[1].finish('b');
+    reads[2].finish('a');
+    assert.equal((await second).sessionId, 'a');
+    assert.equal((await third).sessionId, 'a');
+    assert.equal((await other).sessionId, 'b');
+
+    // Nothing is left over: the next change reads the file at once.
+    const later = sync('/a.jsonl');
+    await settle();
+    assert.equal(reads.length, 4);
+    reads[3].finish('a');
+    await later;
+  } finally {
+    providerRegistry.resolveProvider = originalResolveProvider;
+  }
+});

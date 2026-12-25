@@ -123,6 +123,24 @@ async function runSessionSynchronization(): Promise<SessionSynchronizeResult> {
   };
 }
 
+type SynchronizeFileResult = { provider: LLMProvider; indexed: boolean; sessionId: string | null };
+
+/** The running sync of each file, and the one waiting for it to finish. */
+const runningFileSyncs = new Map<string, Promise<SynchronizeFileResult>>();
+const queuedFileSyncs = new Map<string, Promise<SynchronizeFileResult>>();
+
+function startFileSync(key: string, provider: LLMProvider, filePath: string): Promise<SynchronizeFileResult> {
+  const sync = (async () => {
+    const resolvedProvider = providerRegistry.resolveProvider(provider);
+    const sessionId = await resolvedProvider.sessionSynchronizer.synchronizeFile(filePath);
+    return { provider, indexed: Boolean(sessionId), sessionId };
+  })().finally(() => {
+    runningFileSyncs.delete(key);
+  });
+  runningFileSyncs.set(key, sync);
+  return sync;
+}
+
 /**
  * Orchestrates provider-specific session indexers and indexed-session lifecycle operations.
  */
@@ -145,18 +163,29 @@ export const sessionSynchronizerService = {
 
   /**
    * Indexes one provider artifact file without running a full provider rescan.
+   *
+   * One file is read by one sync at a time. A call that arrives during a sync
+   * may be about rows that sync has already read past, so it waits and reads
+   * the file again; every further call shares that one waiting sync.
    */
-  async synchronizeProviderFile(
-    provider: LLMProvider,
-    filePath: string
-  ): Promise<{ provider: LLMProvider; indexed: boolean; sessionId: string | null }> {
-    const resolvedProvider = providerRegistry.resolveProvider(provider);
-    const sessionId = await resolvedProvider.sessionSynchronizer.synchronizeFile(filePath);
-    return {
-      provider,
-      indexed: Boolean(sessionId),
-      sessionId,
-    };
+  async synchronizeProviderFile(provider: LLMProvider, filePath: string): Promise<SynchronizeFileResult> {
+    const key = `${provider}\u0000${filePath}`;
+    const queued = queuedFileSyncs.get(key);
+    if (queued) {
+      return queued;
+    }
+
+    const running = runningFileSyncs.get(key);
+    if (!running) {
+      return startFileSync(key, provider, filePath);
+    }
+
+    const next = running.catch(() => undefined).then(() => {
+      queuedFileSyncs.delete(key);
+      return startFileSync(key, provider, filePath);
+    });
+    queuedFileSyncs.set(key, next);
+    return next;
   },
 
   /**

@@ -1,5 +1,6 @@
+import fs from 'node:fs';
 import path from 'node:path';
-import { readFile } from 'node:fs/promises';
+import readline from 'node:readline';
 
 import { sessionsDb } from '@/modules/database/index.js';
 import type { SessionNameSource } from '@/modules/database/index.js';
@@ -14,6 +15,9 @@ import {
 import type { IProviderSessionSynchronizer } from '@/shared/interfaces.js';
 
 const FALLBACK_SESSION_NAME = 'Untitled Claude Session';
+
+/** Marks a line that can hold a title, so the other lines are not parsed. */
+const TITLE_ROW = /"(?:custom-title|ai-title|last-prompt)"/;
 
 type ParsedSession = {
   sessionId: string;
@@ -250,17 +254,17 @@ export class ClaudeSessionSynchronizer implements IProviderSessionSynchronizer {
     sessionId: string
   ): Promise<TranscriptTitles> {
     try {
-      const content = await readFile(filePath, 'utf8');
-      const lines = content.split(/\r?\n/);
+      // Line by line: this runs on every change to a transcript, which can be
+      // hundreds of megabytes, and a few of them held whole exhaust the heap.
+      const lineReader = readline.createInterface({ input: fs.createReadStream(filePath), crlfDelay: Infinity });
 
       let foundCustomTitle: string | undefined;
       let foundAiTitle: string | undefined;
       let foundLastPrompt: string | undefined;
       const computedTitles: string[] = [];
 
-      for (let index = 0; index < lines.length; index += 1) {
-        const line = lines[index]?.trim();
-        if (!line) {
+      for await (const line of lineReader) {
+        if (!TITLE_ROW.test(line)) {
           continue;
         }
 
