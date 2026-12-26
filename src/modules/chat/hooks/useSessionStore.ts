@@ -121,7 +121,9 @@ async function requestSessionHistoryPage(
 
   return {
     messages,
-    total: typeof data.total === 'number' ? data.total : messages.length,
+    // 0 stands for a total nobody counted: the server read only the end of a
+    // long transcript. The counters that show it are hidden at 0.
+    total: typeof data.total === 'number' ? data.total : data.hasMore ? 0 : messages.length,
     hasMore: Boolean(data.hasMore),
     ...(
       data && typeof data === 'object' && 'tokenUsage' in data

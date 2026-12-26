@@ -140,6 +140,16 @@ export function createSessionHistoryCache(
       }
     },
 
+    /** True when the entry still matches the file, so a page of it costs no read. */
+    async isFresh(sessionId: string, transcriptPath: string): Promise<boolean> {
+      const cached = entries.get(sessionId);
+      if (cached?.transcriptPath !== transcriptPath) {
+        return false;
+      }
+      const stat = await fsp.stat(transcriptPath).catch(() => null);
+      return stat?.mtimeMs === cached.mtimeMs && stat.size === cached.size;
+    },
+
     /** Forgets a session's entry so the next read re-parses its transcript. */
     invalidate(sessionId: string): void {
       entries.delete(sessionId);

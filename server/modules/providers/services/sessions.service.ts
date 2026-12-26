@@ -254,6 +254,27 @@ async function readCurrentContextHistory(
   const transcriptPath = provider === 'claude' || provider === 'codex'
     ? session.jsonl_path
     : null;
+
+  // The end of the file is enough for most pages, and reading only that is
+  // what opens a session of hundreds of megabytes at once. A cached history
+  // is better still: it costs nothing and knows the total.
+  if (
+    requestedLimit
+    && transcriptPath
+    && providerSessions.fetchHistoryTail
+    && !await sessionHistoryCache.isFresh(sessionId, transcriptPath)
+  ) {
+    const tail = await providerSessions.fetchHistoryTail(sessionId, {
+      limit: requestedLimit,
+      offset: Math.max(0, requestedOffset),
+      providerSessionId,
+      transcriptPath,
+    });
+    if (tail) {
+      return { ...tail, messages: tail.messages.map((message) => ({ ...message, sessionId })) };
+    }
+  }
+
   const fullHistory = await sessionHistoryCache.getFullHistory({
     sessionId,
     transcriptPath,

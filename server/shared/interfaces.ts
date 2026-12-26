@@ -265,6 +265,18 @@ export interface IProviderSessions {
   fetchHistory(sessionId: string, options?: FetchHistoryOptions): Promise<FetchHistoryResult>;
 
   /**
+   * Reads one page from the end of the transcript without reading the rest,
+   * which takes seconds for one of hundreds of megabytes. The page is the one
+   * `fetchHistory` returns, or null when the part read cannot settle that —
+   * the caller then reads the whole history. Agents' activity is left out, as
+   * with `deferSubagentActivity`.
+   */
+  fetchHistoryTail?(
+    sessionId: string,
+    options: { limit: number; offset: number; providerSessionId: string; transcriptPath: string },
+  ): Promise<FetchHistoryResult | null>;
+
+  /**
    * Returns the rows with what their spawned agents did filled in, for rows
    * read with `deferSubagentActivity`. `transcripts` are the transcripts the
    * rows came from: a conversation whose context was cleared has several, and

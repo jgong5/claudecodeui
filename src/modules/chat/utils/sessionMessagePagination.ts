@@ -100,7 +100,8 @@ export function findLatestPageOverlapLength(
 /**
  * Plans the next finite bridge chunk when a single turn added at least one
  * complete latest page. The common case asks for exactly the reported missing
- * rows plus one anchor; later chunks handle provider totals that omit rows.
+ * rows plus one anchor; later chunks handle provider totals that omit rows, as
+ * does the first when the total is not known (0).
  */
 export function planLatestPageBridge(
   cachedMessages: NormalizedMessage[],
@@ -122,7 +123,7 @@ export function planLatestPageBridge(
     0,
     addedCount - latestMessages.length - bridgeRowsFetched,
   );
-  const preferredLimit = bridgeRowsFetched === 0
+  const preferredLimit = bridgeRowsFetched === 0 && nextTotal > 0
     ? Math.max(1, predictedMissingRows + 1)
     : SESSION_MESSAGES_PAGE_SIZE;
 
