@@ -139,7 +139,7 @@ test('a short transcript is read whole, so its total is known', async () => {
 test('a report far from the call that launched the work is folded, and one on another call is not', async () => {
   await withTranscript((builder) => {
     builder.prompt('start');
-    builder.fill(200);
+    builder.fill(4_000);
     const launch = builder.call('Agent', { description: 'survey' }, { isAsync: true, status: 'async_launched', agentId: 'a1' });
     builder.fill(3_500);
     const resumed = builder.call('SendMessage', { to: 'a1' }, { success: true });
@@ -156,7 +156,7 @@ test('a report far from the call that launched the work is folded, and one on an
 test('an edit hides the version it replaced, however long that ran', async () => {
   await withTranscript((builder) => {
     builder.prompt('start');
-    builder.fill(200);
+    builder.fill(4_000);
     const anchor = builder.reply('what next?');
     builder.note();
     builder.prompt('the first wording');
@@ -176,6 +176,7 @@ test('an edit hides the version it replaced, however long that ran', async () =>
 test('a session sent back to an old branch shows that branch, not the newer rows', async () => {
   await withTranscript((builder) => {
     builder.prompt('start');
+    builder.fill(4_000);
     const anchor = builder.reply('what next?');
     builder.prompt('the version that was kept');
     const kept = builder.reply('answer that was kept');
@@ -189,7 +190,7 @@ test('a session sent back to an old branch shows that branch, not the newer rows
   });
 });
 
-test('a checklist built from calls further back needs the whole file', async () => {
+test('a checklist built from calls further back is left to the whole read', async () => {
   await withTranscript((builder) => {
     builder.prompt('start');
     builder.call('TaskCreate', { subject: 'the first task' }, { task: { id: '1', subject: 'the first task' } });
@@ -197,9 +198,7 @@ test('a checklist built from calls further back needs the whole file', async () 
     builder.call('TaskUpdate', { taskId: '1', status: 'completed' }, { success: true, taskId: '1' });
     builder.reply('done');
   }, async (context) => {
-    assert.equal(await comparePages(context, 'checklist'), 4);
-    const page = await context.readTail(20, 0);
-    assert.notEqual(page?.total, null, 'the read went back to the start of the file');
+    assert.equal(await context.readTail(20, 0), null);
   });
 });
 
@@ -217,6 +216,38 @@ test('rows written after newer ones are left to a read that reaches both', async
   });
 });
 
+test('every page of an idle session comes from one read once a page needed the whole file', async () => {
+  await withTranscript((builder) => {
+    builder.prompt('start');
+    builder.fill(4_000);
+  }, async (context) => {
+    assert.equal(await context.readTail(20, 3_900), null, 'a page near the start is not worth reading twice');
+
+    const deep = await sessionsService.fetchHistory(SESSION_ID, { limit: 20, offset: 3_900 });
+    assert.equal(typeof deep.total, 'number');
+    assert.equal((await sessionsService.fetchHistory(SESSION_ID, { limit: 20, offset: 0 })).total, deep.total);
+  });
+});
+
+test('a report is not left on its call when more of the file shows its branch was dropped', async () => {
+  await withTranscript((builder) => {
+    builder.prompt('start');
+    builder.fill(4_000);
+    const anchor = builder.reply('what next?');
+    builder.prompt('kept');
+    builder.fill(2_000);
+    const launch = builder.call('Bash', { command: 'sleep', run_in_background: true }, { backgroundTaskId: 'b1' });
+    const kept = builder.reply('started');
+    builder.prompt('dropped', anchor);
+    builder.report(launch);
+    builder.stamp(kept, true);
+  }, async (context) => {
+    await comparePages(context, 'dropped report');
+    const page = await context.readTail(20, 0);
+    assert.equal(page?.messages.filter((message) => message.toolName === 'Bash').at(-1)?.toolResult?.content, 'done');
+  });
+});
+
 test('pages match on transcripts that mix all of it', async () => {
   let seed = 20_261_226;
   const random = () => {
@@ -230,12 +261,12 @@ test('pages match on transcripts that mix all of it', async () => {
       const launches: string[] = [];
       const anchors: string[] = [];
       builder.prompt('start');
-      while (builder.rows.length < 3_000 + round * 500) {
+      while (builder.rows.length < 4_000 + round * 1_000) {
         const dice = random();
         if (dice < 0.02) {
           launches.push(builder.call('Agent', { description: 'x' }, { isAsync: true, status: 'async_launched', agentId: `a${builder.rows.length}` }));
         } else if (dice < 0.05 && launches.length > 0) {
-          builder.report(launches[Math.floor(random() * launches.length)]);
+          builder.report(launches[Math.max(0, launches.length - 1 - Math.floor(random() ** 4 * 60))]);
         } else if (dice < 0.055 && anchors.length > 1) {
           if (random() < 0.7) {
             builder.stamp(random() < 0.3 ? anchors[Math.floor(random() * anchors.length)] : undefined, random() < 0.3 ? true : undefined);
@@ -257,7 +288,7 @@ test('pages match on transcripts that mix all of it', async () => {
       settled += await comparePages(context, `round ${round}`);
     });
   }
-  assert.ok(settled > 24, `only ${settled} of 48 pages were read off the end`);
+  assert.ok(settled > 12, `only ${settled} of 48 pages were read off the end`);
 });
 
 test('the service reads the end until the whole history is cached', async () => {

@@ -16,7 +16,8 @@ vi.mock('@/shared/api', () => ({
 }));
 
 let history: NormalizedMessage[] = [];
-let total: number | null = null;
+/** Whether the server happens to know the total when it answers this page. */
+let isCounted: (offset: number) => boolean = () => false;
 
 const grow = (count: number) => {
   history = [...history, ...Array.from({ length: count }, (_, index) => {
@@ -30,13 +31,13 @@ const grow = (count: number) => {
 
 beforeEach(() => {
   history = [];
-  total = null;
+  isCounted = () => false;
   grow(200);
   sessionMessages.mockReset();
   sessionMessages.mockImplementation(async (_id: string, { limit, offset }: { limit: number; offset: number }) => {
     const end = Math.max(0, history.length - offset);
     const start = Math.max(0, end - limit);
-    return { ok: true, json: async () => ({ data: { messages: history.slice(start, end), total, hasMore: start > 0 } }) };
+    return { ok: true, json: async () => ({ data: { messages: history.slice(start, end), total: isCounted(offset) ? history.length : null, hasMore: start > 0 } }) };
   });
 });
 
@@ -65,7 +66,7 @@ it('pages back without a total, also when rows arrive in between', async () => {
 
 it('goes on when the total becomes known', async () => {
   const store = await openStore();
-  total = history.length;
+  isCounted = () => true;
   await act(async () => { await store.fetchMore('s'); });
 
   expect(store.getMessages('s').map((message) => message.id)).toEqual(idsOf(40));
@@ -80,4 +81,41 @@ it('catches up on a long turn a page at a time', async () => {
 
   expect(store.getMessages('s').map((message) => message.id)).toEqual(idsOf(90));
   expect(sessionMessages.mock.calls.length).toBeLessThanOrEqual(5);
+});
+
+it('reaches the start when only the older pages have a total', async () => {
+  isCounted = (offset) => offset >= 100;
+  const store = await openStore();
+  for (let page = 0; page < 12 && store.getSessionSlot('s')?.hasMore; page += 1) {
+    await act(async () => { await store.fetchMore('s'); });
+  }
+
+  expect(store.getMessages('s').map((message) => message.id)).toEqual(idsOf(200));
+  expect(store.getSessionSlot('s')?.hasMore).toBe(false);
+});
+
+it.each([
+  ['the newest page has', (offset: number) => offset === 0],
+  ['the pages behind it have', (offset: number) => offset > 0],
+])('catches up on a long turn when only %s a total', async (_name, counted) => {
+  const store = await openStore();
+  grow(37);
+  isCounted = counted;
+  sessionMessages.mockClear();
+  await act(async () => { await store.refreshLatestFromServer('s'); });
+
+  expect(store.getMessages('s').map((message) => message.id)).toEqual(idsOf(57));
+  // Never the whole history to fill a gap of 17.
+  for (const [, request] of sessionMessages.mock.calls) {
+    expect(request.limit).toBeLessThanOrEqual(20);
+  }
+});
+
+it('does not skip rows when the history got shorter elsewhere', async () => {
+  const store = await openStore();
+  history = history.slice(0, -8);
+  await act(async () => { await store.fetchMore('s'); });
+
+  const ids = store.getMessages('s').map((message) => Number(message.id.slice(4)));
+  expect(ids).toEqual(ids.map((_, index) => ids[0] + index));
 });

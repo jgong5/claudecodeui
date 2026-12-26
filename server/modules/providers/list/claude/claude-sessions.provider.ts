@@ -487,18 +487,17 @@ function readLaunchToolUseId(message: AnyRecord): string | null {
   return null;
 }
 
-/** Swaps a launch acknowledgement for the work's actual answer. */
+/** Swaps a launch acknowledgement for the work's actual answer, on this row alone: its content may be shared with a copy. */
 function replaceLaunchToolResultContent(message: AnyRecord, replacement: string): void {
   const content = message.message?.content;
   if (!Array.isArray(content)) {
     return;
   }
 
-  for (const part of content) {
-    if (part?.type === 'tool_result') {
-      part.content = replacement;
-    }
-  }
+  message.message = {
+    ...message.message,
+    content: content.map((part) => (part?.type === 'tool_result' ? { ...part, content: replacement } : part)),
+  };
 }
 
 /** True for a row the history of this provider session is built from. */
@@ -941,6 +940,8 @@ async function foldTranscriptRows(
 /** Rows read off the end of a transcript at first, and at most before the whole file is read instead. */
 const FIRST_TAIL_ROWS = 3_000;
 const MAX_TAIL_ROWS = 48_000;
+/** About how many rows a transcript holds per message, so that a deep page starts with enough of them. */
+const TAIL_ROWS_PER_MESSAGE = 5;
 /** Messages a tail must hold beyond the page, so that a row stamped slightly out of order cannot shift it. */
 const TAIL_MARGIN_MESSAGES = 50;
 const TAIL_EDGE_ROWS = 100;
@@ -2081,7 +2082,8 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     let reachedStart = false;
 
     try {
-      for (let target = FIRST_TAIL_ROWS; target <= MAX_TAIL_ROWS; target *= 2) {
+      const firstTarget = FIRST_TAIL_ROWS + offset * TAIL_ROWS_PER_MESSAGE;
+      for (let target = firstTarget; target <= MAX_TAIL_ROWS; target *= 2) {
         while (!reachedStart && newestFirst.length < target) {
           const next = await fromEnd.next();
           if (next.done) {
@@ -2091,8 +2093,15 @@ export class ClaudeSessionsProvider implements IProviderSessions {
           }
         }
 
+        // The whole file, and not a small one: read as such it is cached, while
+        // from here every page would go through all of it again.
+        if (reachedStart && newestFirst.length > FIRST_TAIL_ROWS) {
+          return null;
+        }
+
         const rows = [...newestFirst].reverse();
-        const folded = await foldTranscriptRows(rows, sessionId, providerSessionId, this.getLiveRunStartTime);
+        // Folding writes on the rows, and what it writes can change with more of them.
+        const folded = await foldTranscriptRows(rows.map((row) => ({ ...row })), sessionId, providerSessionId, this.getLiveRunStartTime);
         const transcript = this.buildTranscript(folded, sessionId);
         const { page, hasMore } = sliceTailPage(transcript, limit, offset);
         const tokenUsage = summarizeClaudeTokenUsage(folded, undefined, getReportedClaudeContextWindow(providerSessionId));
