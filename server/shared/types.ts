@@ -986,7 +986,8 @@ export type FetchHistoryOptions = {
  */
 export type FetchHistoryResult = {
   messages: NormalizedMessage[];
-  total: number;
+  /** How many rows the whole history has; null when only its end was read, so nobody has counted. */
+  total: number | null;
   hasMore: boolean;
   offset: number;
   limit: number | null;

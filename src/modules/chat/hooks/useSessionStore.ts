@@ -121,7 +121,9 @@ async function requestSessionHistoryPage(
 
   return {
     messages,
-    total: typeof data.total === 'number' ? data.total : messages.length,
+    // 0 stands for a total nobody counted: the server read only the end of a
+    // long transcript. The counters that show it are hidden at 0.
+    total: typeof data.total === 'number' ? data.total : data.hasMore ? 0 : messages.length,
     hasMore: Boolean(data.hasMore),
     ...(
       data && typeof data === 'object' && 'tokenUsage' in data
@@ -413,6 +415,15 @@ function hasEquivalentTokenUsage(left: unknown, right: unknown): boolean {
   return Object.is(left, right) || JSON.stringify(left) === JSON.stringify(right);
 }
 
+/**
+ * True when two pages were cut from histories of different lengths. The server
+ * counts only a history it has read whole, so either page can lack a total (0),
+ * which says nothing about the other.
+ */
+function totalsDisagree(first: number, second: number): boolean {
+  return first > 0 && second > 0 && first !== second;
+}
+
 function olderPagePrecedesCachedHistory(
   olderMessages: NormalizedMessage[],
   cachedMessages: NormalizedMessage[],
@@ -484,7 +495,7 @@ async function refreshLatestSlotFromServer(
       }
 
       const bridgePage = await requestSessionHistoryPage(sessionId, bridgeRequest);
-      if (bridgePage.total !== latestPage.total) {
+      if (totalsDisagree(bridgePage.total, latestPage.total)) {
         console.warn(`[SessionStore] History changed while bridging ${sessionId}; retaining cached suffix.`);
         return { applied: false, changed: false, deferred: false };
       }
@@ -669,14 +680,17 @@ export function useSessionStore() {
 
           const cachedMessages = slot.serverMessages;
           const expectedTotal = slot.total;
+          // Without a total, only the rows can show that the page still joins
+          // the cached ones: it is asked to repeat the oldest of them.
+          const repeatedRows = expectedTotal === 0 && slot.offset > 0 ? 1 : 0;
           const data = await requestSessionHistoryPage(sessionId, {
-            limit: opts.limit ?? SESSION_MESSAGES_PAGE_SIZE,
-            offset: slot.offset,
+            limit: (opts.limit ?? SESSION_MESSAGES_PAGE_SIZE) + repeatedRows,
+            offset: slot.offset - repeatedRows,
           });
           const olderMerge = mergeOlderServerPage(cachedMessages, data.messages);
           const shiftedWhileFetching = (
-            data.total !== expectedTotal
-            || olderMerge.overlapLength > 0
+            totalsDisagree(data.total, expectedTotal)
+            || olderMerge.overlapLength !== repeatedRows
             || !olderPagePrecedesCachedHistory(data.messages, cachedMessages)
           );
 

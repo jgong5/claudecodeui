@@ -25,6 +25,7 @@ import {
   isClaudeNonTurnMessageRow,
   isPlaceholderProviderModel,
   readFileLines,
+  readJsonlRowsFromEnd,
   readObjectRecord,
   sliceTailPage,
   stripAnsiSequences,
@@ -486,18 +487,22 @@ function readLaunchToolUseId(message: AnyRecord): string | null {
   return null;
 }
 
-/** Swaps a launch acknowledgement for the work's actual answer. */
+/** Swaps a launch acknowledgement for the work's actual answer, on this row alone: its content may be shared with a copy. */
 function replaceLaunchToolResultContent(message: AnyRecord, replacement: string): void {
   const content = message.message?.content;
   if (!Array.isArray(content)) {
     return;
   }
 
-  for (const part of content) {
-    if (part?.type === 'tool_result') {
-      part.content = replacement;
-    }
-  }
+  message.message = {
+    ...message.message,
+    content: content.map((part) => (part?.type === 'tool_result' ? { ...part, content: replacement } : part)),
+  };
+}
+
+/** True for a row the history of this provider session is built from. */
+function isTranscriptRowOf(row: AnyRecord | null, providerSessionId: string): boolean {
+  return row?.sessionId === providerSessionId && !isClaudeNonTurnMessageRow(row);
 }
 
 /**
@@ -521,7 +526,7 @@ async function readTranscriptRows(
     }
     try {
       const entry = JSON.parse(line) as AnyRecord;
-      if (entry.sessionId === providerSessionId && (keepNonTurnRows || !isClaudeNonTurnMessageRow(entry))) {
+      if (keepNonTurnRows ? entry.sessionId === providerSessionId : isTranscriptRowOf(entry, providerSessionId)) {
         rows.push(entry);
       }
     } catch {
@@ -643,6 +648,16 @@ function indexNewestRowPerBranch(rows: AnyRecord[]): Map<string, number> {
   return newestByUuid;
 }
 
+function indexRowsByUuid(rows: AnyRecord[]): Map<string, AnyRecord> {
+  const byUuid = new Map<string, AnyRecord>();
+  for (const row of rows) {
+    if (typeof row.uuid === 'string') {
+      byUuid.set(row.uuid, row);
+    }
+  }
+  return byUuid;
+}
+
 /**
  * Drops the rows belonging to prompts the next resume will not replay.
  *
@@ -673,12 +688,7 @@ function indexNewestRowPerBranch(rows: AnyRecord[]): Map<string, number> {
  * delete tool output from every transcript in the app.
  */
 function dropSupersededPromptBranches(rows: AnyRecord[]): AnyRecord[] {
-  const byUuid = new Map<string, AnyRecord>();
-  for (const row of rows) {
-    if (typeof row.uuid === 'string') {
-      byUuid.set(row.uuid, row);
-    }
-  }
+  const byUuid = indexRowsByUuid(rows);
   const turnAnchorOf = (prompt: AnyRecord): string => {
     let anchor: string = prompt.parentUuid;
     const seen = new Set<string>();
@@ -757,6 +767,244 @@ function dropSupersededPromptBranches(rows: AnyRecord[]): AnyRecord[] {
 /** When the CLI run behind a session started (epoch ms), or null when none is up. */
 type LiveRunStartTimeProbe = (sessionId: string) => number | null;
 
+/**
+ * Turns transcript rows into the ones the history is made of, oldest first:
+ * abandoned branches dropped, and each background launch given the outcome its
+ * later notification reports.
+ */
+async function foldTranscriptRows(
+  rows: AnyRecord[],
+  sessionId: string,
+  providerSessionId: string,
+  getLiveRunStartTime: LiveRunStartTimeProbe,
+): Promise<AnyRecord[]> {
+  const messages = dropSupersededPromptBranches(rows);
+
+  // Read each workflow run's journal once, keyed by the directory the launch
+  // row names. The journal is the only thing that says which of a run's
+  // agents are still going — see `readWorkflowJournal`.
+  const workflowAgentsByDir = new Map<string, WorkflowAgentInfo[]>();
+  for (const message of messages) {
+    const transcriptDir = message.toolUseResult?.transcriptDir;
+    if (
+      readBackgroundLaunch(message.toolUseResult) === 'workflow'
+      && typeof transcriptDir === 'string'
+      && transcriptDir
+      && !workflowAgentsByDir.has(transcriptDir)
+    ) {
+      workflowAgentsByDir.set(transcriptDir, await readWorkflowJournal(transcriptDir));
+    }
+  }
+
+  // A background launch's tool result is internal bookkeeping ("Async agent
+  // launched successfully…", "Workflow launched in background. Task ID: …",
+  // "Command running in background with ID: …"); its real answer arrives
+  // later as a separate `<task-notification>` turn. Folding the notification
+  // back onto the tool call that started the work keeps one card per launch
+  // instead of a card, an unrelated status line, and a stray markdown reply.
+  // Reading only rows with an `agentId` left a workflow's card on its launch
+  // acknowledgement forever, with its report rendering as a raw user bubble
+  // further down or, for a queue-operation record, nowhere at all.
+  const notificationsByToolUseId = collectTaskNotifications(messages);
+  const foldedNotificationUuids = new Set<string>();
+
+  // A background agent runs inside the CLI process that launched it, so once
+  // that process is gone an agent that has not reported back never will. A
+  // later run of the same session is a new process, so a launch row older
+  // than the live run belongs to a process that has already exited. The
+  // runtime keys its process map by the app session id when the chat gateway
+  // starts a run and by the provider-native id when the agent API does, so
+  // both are asked. Short of a process of its own, the session may be held
+  // by a Claude process this server did not spawn, which reports the same way.
+  const liveRunStartedAt = getLiveRunStartTime(sessionId)
+    ?? getLiveRunStartTime(providerSessionId)
+    ?? (await listExternalClaudeCliSessions()).find((live) => live.sessionId === sessionId)?.startedAt
+    ?? null;
+  const launchedByLiveRun = (message: AnyRecord): boolean =>
+    liveRunStartedAt !== null && Date.parse(String(message.timestamp ?? '')) >= liveRunStartedAt;
+
+  for (const message of messages) {
+    const launch = readBackgroundLaunch(message.toolUseResult);
+    if (!launch) {
+      continue;
+    }
+
+    const toolUseId = readLaunchToolUseId(message);
+    const notification = toolUseId ? notificationsByToolUseId.get(toolUseId) : undefined;
+    // A workflow and a backgrounded shell command have no foreground form;
+    // only an agent can hand its answer back inline.
+    const isAsyncLaunch = launch !== 'agent' || message.toolUseResult?.isAsync === true;
+
+    // An async launch row never tells you it finished — only the later
+    // notification does, so a missing notification means the outcome is
+    // still unknown.
+    //
+    // The agent's own transcript cannot stand in for that. A background agent
+    // routinely ends its turn cleanly while its work is still outstanding: it
+    // replies "I've started that, waiting for it to finish" and stops, or it
+    // has live background children of its own, which is precisely when the
+    // harness holds the notification back. Treating a cleanly-ended timeline
+    // as proof of completion therefore marked every background agent
+    // `completed` the moment it launched, collapsing its card and dropping
+    // its spinner while it was still working.
+    //
+    // "Unknown" only means "still outstanding" while the process the agent
+    // runs in is alive. Once it is gone — the run was stopped or crashed, or
+    // this transcript is a fork, which copies the parent's conversation rows
+    // but not its agent files or queue-operation records — nothing can still
+    // report, and reading that as `running` pinned a spinner on the card
+    // forever.
+    //
+    // A synchronous agent hands its answer back inline on its own tool
+    // result, so its status never depends on a notification or the process.
+    const unreportedStatus = isAsyncLaunch
+      ? launchedByLiveRun(message) ? 'running' : 'stopped'
+      : 'completed';
+    // Work stopped before it finished is not work that failed. The CLI
+    // writes such a notification as `killed` — the user stopped it, or the
+    // CLI exited under it — and reads that back as `stopped`, as the live
+    // `task_updated` patch does.
+    const backgroundStatus: WorkflowInfo['status'] = notification
+      ? notification.status === 'completed' ? 'completed'
+        : notification.status === 'stopped' || notification.status === 'killed' ? 'stopped' : 'failed'
+      : unreportedStatus;
+
+    if (launch === 'agent') {
+      // The agent's own transcript names its type, model and timeline
+      // (`attachSubagentActivity` adds those), but it is not what says
+      // whether the agent finished, and it can be missing — a fork copies
+      // only the parent's `.jsonl`. The card reads its status off
+      // `subagent`, so the launch row publishes one with or without it;
+      // otherwise a notification saying "completed" left the card `running`.
+      message.subagent = {
+        id: String(message.toolUseResult.agentId),
+        description: typeof message.toolUseResult?.description === 'string' ? message.toolUseResult.description : undefined,
+        model: typeof message.toolUseResult?.resolvedModel === 'string' ? message.toolUseResult.resolvedModel : undefined,
+        status: backgroundStatus,
+      };
+    } else if (launch === 'workflow') {
+      // The journal marks an agent `started` and later `result`/`failed`.
+      // Once the run itself has settled, a `started` with no second record
+      // is not still going: the run was stopped under it, or a resume re-ran
+      // the step under a new id. Drawing those as running put a pulsing dot
+      // on a finished card.
+      const agents = (workflowAgentsByDir.get(String(message.toolUseResult.transcriptDir ?? '')) ?? [])
+        .map((agent) => (backgroundStatus !== 'running' && agent.status === 'running' ? { ...agent, status: 'stopped' as const } : agent));
+      const countWith = (agentStatus: WorkflowAgentInfo['status']) =>
+        agents.filter((agent) => agent.status === agentStatus).length;
+
+      message.workflow = {
+        runId: String(message.toolUseResult.runId ?? ''),
+        name: String(message.toolUseResult.workflowName ?? ''),
+        description: typeof message.toolUseResult.summary === 'string' ? message.toolUseResult.summary : undefined,
+        status: backgroundStatus,
+        agents,
+        agentCounts: {
+          total: agents.length,
+          completed: countWith('completed'),
+          failed: countWith('failed'),
+          running: countWith('running'),
+          stopped: countWith('stopped'),
+        },
+        scriptPath: typeof message.toolUseResult.scriptPath === 'string' ? message.toolUseResult.scriptPath : undefined,
+      };
+    } else {
+      // A backgrounded command or monitor has no card of its own to carry a
+      // status, so it rides on the row as `backgroundStatus`.
+      message.backgroundStatus = backgroundStatus;
+    }
+
+    if (notification) {
+      replaceLaunchToolResultContent(message, notification.result || notification.summary);
+      for (const sourceUuid of notification.sourceUuids) {
+        foldedNotificationUuids.add(sourceUuid);
+      }
+    } else if (launch === 'workflow' || (launch === 'agent' && isAsyncLaunch)) {
+      // Without a notification there is no answer to show, and an agent's
+      // or workflow's launch acknowledgement is internal bookkeeping the
+      // user must never read. A backgrounded command's or monitor's
+      // acknowledgement is different: it names the output file or the
+      // monitor's timeout, the only handle on the work until it reports, so
+      // it stays.
+      replaceLaunchToolResultContent(message, '');
+    }
+  }
+
+  return messages
+    .filter((message) => !foldedNotificationUuids.has(String(message.uuid ?? '')))
+    .sort(
+    (a, b) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime(),
+  );
+}
+
+/** Rows read off the end of a transcript at first, and at most before the whole file is read instead. */
+const FIRST_TAIL_ROWS = 3_000;
+const MAX_TAIL_ROWS = 48_000;
+/** About how many rows a transcript holds per message, so that a deep page starts with enough of them. */
+const TAIL_ROWS_PER_MESSAGE = 5;
+/** Messages a tail must hold beyond the page, so that a row stamped slightly out of order cannot shift it. */
+const TAIL_MARGIN_MESSAGES = 50;
+const TAIL_EDGE_ROWS = 100;
+
+/**
+ * Decides whether a page built from the end of a transcript is the page the
+ * whole transcript gives, by looking for what could reach back past the part
+ * read. `rows` are that part in file order, and `shown` is the transcript from
+ * the page's first message on, since a newer row that should not be there
+ * shifts the page as well.
+ */
+function isTailPageSettled(rows: AnyRecord[], shown: NormalizedMessage[]): boolean {
+  // The history is ordered by time, and the file nearly is. Where the part read
+  // begins later than the page does, the part not read may hold newer rows.
+  // shortcut: a block of newer rows wholly before the part read goes unnoticed;
+  // no real transcript ended that way, sample the file's start if one does.
+  const edgeTime = Math.max(...rows.slice(0, TAIL_EDGE_ROWS).map((row) => Date.parse(row.timestamp) || 0));
+  if (edgeTime > Date.parse(shown[0].timestamp)) {
+    return false;
+  }
+
+  // An edit hides the version it replaced. While every row read hangs off one
+  // row before them, both versions are here or neither matters; a second such
+  // row can be a branch whose other side was not read.
+  const byUuid = indexRowsByUuid(rows);
+  const missingParents = new Set(rows
+    .filter((row) => typeof row.uuid === 'string' && typeof row.parentUuid === 'string' && !byUuid.has(row.parentUuid))
+    .map((row) => row.parentUuid));
+  if (missingParents.size > 1) {
+    return false;
+  }
+
+  // The live side is the one with the leaf the CLI last stamped, which can be
+  // an old one: then everything after it was abandoned. A compaction clears the
+  // stamp. Without either here, or with a leaf further back, it is not known.
+  const leafMark = [...rows].reverse().find((row) => (
+    (row.type === 'last-prompt' && row.leafUuid) || row.subtype === 'compact_boundary'
+  ));
+  if (!leafMark || (leafMark.type === 'last-prompt' && !byUuid.has(leafMark.leafUuid))) {
+    return false;
+  }
+
+  // A report folds into the call that launched the work, and stands on its own
+  // when that call launched none. Either is settled once the call's result was
+  // read; until then the call may be one further back.
+  const answeredCalls = new Set<unknown>(rows.flatMap((row) => (
+    row.message?.role === 'user' && Array.isArray(row.message.content)
+      ? row.message.content.map((part: AnyRecord) => part?.tool_use_id)
+      : []
+  )));
+  const reportsOnUnreadCall = (content: string): boolean => {
+    const toolUseId = content.trimStart().startsWith('<task-notification>') && readTaggedValue(content, 'tool-use-id');
+    return Boolean(toolUseId) && !answeredCalls.has(toolUseId);
+  };
+
+  return !shown.some((message) => (
+    (message.role === 'user' && typeof message.content === 'string' && reportsOnUnreadCall(message.content))
+    // shortcut: a checklist adds up every task call before it, so a page with
+    // one needs the whole file; keep running lists if large sessions use them.
+    || (message.kind === 'tool_use' && message.toolName === 'TodoWrite')
+  ));
+}
+
 async function getSessionMessages(
   sessionId: string,
   providerSessionId: string,
@@ -776,164 +1024,11 @@ async function getSessionMessages(
       return { messages: [], total: 0, hasMore: false };
     }
 
-    const messages = dropSupersededPromptBranches(
+    const sortedMessages = await foldTranscriptRows(
       await readTranscriptRows(jsonLPath, providerSessionId),
-    );
-
-    // Read each workflow run's journal once, keyed by the directory the launch
-    // row names. The journal is the only thing that says which of a run's
-    // agents are still going — see `readWorkflowJournal`.
-    const workflowAgentsByDir = new Map<string, WorkflowAgentInfo[]>();
-    for (const message of messages) {
-      const transcriptDir = message.toolUseResult?.transcriptDir;
-      if (
-        readBackgroundLaunch(message.toolUseResult) === 'workflow'
-        && typeof transcriptDir === 'string'
-        && transcriptDir
-        && !workflowAgentsByDir.has(transcriptDir)
-      ) {
-        workflowAgentsByDir.set(transcriptDir, await readWorkflowJournal(transcriptDir));
-      }
-    }
-
-    // A background launch's tool result is internal bookkeeping ("Async agent
-    // launched successfully…", "Workflow launched in background. Task ID: …",
-    // "Command running in background with ID: …"); its real answer arrives
-    // later as a separate `<task-notification>` turn. Folding the notification
-    // back onto the tool call that started the work keeps one card per launch
-    // instead of a card, an unrelated status line, and a stray markdown reply.
-    // Reading only rows with an `agentId` left a workflow's card on its launch
-    // acknowledgement forever, with its report rendering as a raw user bubble
-    // further down or, for a queue-operation record, nowhere at all.
-    const notificationsByToolUseId = collectTaskNotifications(messages);
-    const foldedNotificationUuids = new Set<string>();
-
-    // A background agent runs inside the CLI process that launched it, so once
-    // that process is gone an agent that has not reported back never will. A
-    // later run of the same session is a new process, so a launch row older
-    // than the live run belongs to a process that has already exited. The
-    // runtime keys its process map by the app session id when the chat gateway
-    // starts a run and by the provider-native id when the agent API does, so
-    // both are asked. Short of a process of its own, the session may be held
-    // by a Claude process this server did not spawn, which reports the same way.
-    const liveRunStartedAt = getLiveRunStartTime(sessionId)
-      ?? getLiveRunStartTime(providerSessionId)
-      ?? (await listExternalClaudeCliSessions()).find((live) => live.sessionId === sessionId)?.startedAt
-      ?? null;
-    const launchedByLiveRun = (message: AnyRecord): boolean =>
-      liveRunStartedAt !== null && Date.parse(String(message.timestamp ?? '')) >= liveRunStartedAt;
-
-    for (const message of messages) {
-      const launch = readBackgroundLaunch(message.toolUseResult);
-      if (!launch) {
-        continue;
-      }
-
-      const toolUseId = readLaunchToolUseId(message);
-      const notification = toolUseId ? notificationsByToolUseId.get(toolUseId) : undefined;
-      // A workflow and a backgrounded shell command have no foreground form;
-      // only an agent can hand its answer back inline.
-      const isAsyncLaunch = launch !== 'agent' || message.toolUseResult?.isAsync === true;
-
-      // An async launch row never tells you it finished — only the later
-      // notification does, so a missing notification means the outcome is
-      // still unknown.
-      //
-      // The agent's own transcript cannot stand in for that. A background agent
-      // routinely ends its turn cleanly while its work is still outstanding: it
-      // replies "I've started that, waiting for it to finish" and stops, or it
-      // has live background children of its own, which is precisely when the
-      // harness holds the notification back. Treating a cleanly-ended timeline
-      // as proof of completion therefore marked every background agent
-      // `completed` the moment it launched, collapsing its card and dropping
-      // its spinner while it was still working.
-      //
-      // "Unknown" only means "still outstanding" while the process the agent
-      // runs in is alive. Once it is gone — the run was stopped or crashed, or
-      // this transcript is a fork, which copies the parent's conversation rows
-      // but not its agent files or queue-operation records — nothing can still
-      // report, and reading that as `running` pinned a spinner on the card
-      // forever.
-      //
-      // A synchronous agent hands its answer back inline on its own tool
-      // result, so its status never depends on a notification or the process.
-      const unreportedStatus = isAsyncLaunch
-        ? launchedByLiveRun(message) ? 'running' : 'stopped'
-        : 'completed';
-      // Work stopped before it finished is not work that failed. The CLI
-      // writes such a notification as `killed` — the user stopped it, or the
-      // CLI exited under it — and reads that back as `stopped`, as the live
-      // `task_updated` patch does.
-      const backgroundStatus: WorkflowInfo['status'] = notification
-        ? notification.status === 'completed' ? 'completed'
-          : notification.status === 'stopped' || notification.status === 'killed' ? 'stopped' : 'failed'
-        : unreportedStatus;
-
-      if (launch === 'agent') {
-        // The agent's own transcript names its type, model and timeline
-        // (`attachSubagentActivity` adds those), but it is not what says
-        // whether the agent finished, and it can be missing — a fork copies
-        // only the parent's `.jsonl`. The card reads its status off
-        // `subagent`, so the launch row publishes one with or without it;
-        // otherwise a notification saying "completed" left the card `running`.
-        message.subagent = {
-          id: String(message.toolUseResult.agentId),
-          description: typeof message.toolUseResult?.description === 'string' ? message.toolUseResult.description : undefined,
-          model: typeof message.toolUseResult?.resolvedModel === 'string' ? message.toolUseResult.resolvedModel : undefined,
-          status: backgroundStatus,
-        };
-      } else if (launch === 'workflow') {
-        // The journal marks an agent `started` and later `result`/`failed`.
-        // Once the run itself has settled, a `started` with no second record
-        // is not still going: the run was stopped under it, or a resume re-ran
-        // the step under a new id. Drawing those as running put a pulsing dot
-        // on a finished card.
-        const agents = (workflowAgentsByDir.get(String(message.toolUseResult.transcriptDir ?? '')) ?? [])
-          .map((agent) => (backgroundStatus !== 'running' && agent.status === 'running' ? { ...agent, status: 'stopped' as const } : agent));
-        const countWith = (agentStatus: WorkflowAgentInfo['status']) =>
-          agents.filter((agent) => agent.status === agentStatus).length;
-
-        message.workflow = {
-          runId: String(message.toolUseResult.runId ?? ''),
-          name: String(message.toolUseResult.workflowName ?? ''),
-          description: typeof message.toolUseResult.summary === 'string' ? message.toolUseResult.summary : undefined,
-          status: backgroundStatus,
-          agents,
-          agentCounts: {
-            total: agents.length,
-            completed: countWith('completed'),
-            failed: countWith('failed'),
-            running: countWith('running'),
-            stopped: countWith('stopped'),
-          },
-          scriptPath: typeof message.toolUseResult.scriptPath === 'string' ? message.toolUseResult.scriptPath : undefined,
-        };
-      } else {
-        // A backgrounded command or monitor has no card of its own to carry a
-        // status, so it rides on the row as `backgroundStatus`.
-        message.backgroundStatus = backgroundStatus;
-      }
-
-      if (notification) {
-        replaceLaunchToolResultContent(message, notification.result || notification.summary);
-        for (const sourceUuid of notification.sourceUuids) {
-          foldedNotificationUuids.add(sourceUuid);
-        }
-      } else if (launch === 'workflow' || (launch === 'agent' && isAsyncLaunch)) {
-        // Without a notification there is no answer to show, and an agent's
-        // or workflow's launch acknowledgement is internal bookkeeping the
-        // user must never read. A backgrounded command's or monitor's
-        // acknowledgement is different: it names the output file or the
-        // monitor's timeout, the only handle on the work until it reports, so
-        // it stays.
-        replaceLaunchToolResultContent(message, '');
-      }
-    }
-
-    const sortedMessages = messages
-      .filter((message) => !foldedNotificationUuids.has(String(message.uuid ?? '')))
-      .sort(
-      (a, b) => new Date(a.timestamp || 0).getTime() - new Date(b.timestamp || 0).getTime(),
+      sessionId,
+      providerSessionId,
+      getLiveRunStartTime,
     );
     const total = sortedMessages.length;
 
@@ -1922,6 +2017,122 @@ export class ClaudeSessionsProvider implements IProviderSessions {
   }
 
   /**
+   * Turns folded transcript rows into everything the transcript draws, and
+   * nothing else — so a page of N rows is N rows the user sees, and counting
+   * them counts the same thing.
+   */
+  private buildTranscript(rawMessages: AnyRecord[], sessionId: string): NormalizedMessage[] {
+    const toolResultMap = new Map<string, ClaudeToolResult>();
+    for (const raw of rawMessages) {
+      if (raw.message?.role === 'user' && Array.isArray(raw.message?.content)) {
+        for (const part of raw.message.content) {
+          if (part.type === 'tool_result' && part.tool_use_id) {
+            toolResultMap.set(part.tool_use_id, {
+              content: part.content,
+              isError: Boolean(part.is_error),
+              subagent: raw.subagent,
+              workflow: raw.workflow,
+              backgroundStatus: raw.backgroundStatus,
+              toolUseResult: raw.toolUseResult,
+            });
+          }
+        }
+      }
+    }
+
+    const normalized: NormalizedMessage[] = [];
+    for (const raw of rawMessages) {
+      normalized.push(...this.normalizeMessage(raw, sessionId));
+    }
+
+    for (const msg of normalized) {
+      if (msg.kind === 'tool_use' && msg.toolId && toolResultMap.has(msg.toolId)) {
+        const toolResult = toolResultMap.get(msg.toolId);
+        if (!toolResult) {
+          continue;
+        }
+
+        msg.toolResult = {
+          content: typeof toolResult.content === 'string'
+            ? toolResult.content
+            : JSON.stringify(toolResult.content),
+          isError: toolResult.isError,
+          toolUseResult: toolResult.toolUseResult,
+        };
+        msg.subagent = toolResult.subagent;
+        msg.workflow = toolResult.workflow;
+        msg.backgroundStatus = toolResult.backgroundStatus;
+      }
+    }
+
+    return prepareTranscriptMessages(normalized);
+  }
+
+  /**
+   * Reads one page off the end of the transcript, going back only until the
+   * page is settled (`isTailPageSettled`). A long session's file is hundreds
+   * of megabytes, and its last few hold any recent page.
+   */
+  async fetchHistoryTail(
+    sessionId: string,
+    { limit, offset, providerSessionId, transcriptPath }: { limit: number; offset: number; providerSessionId: string; transcriptPath: string },
+  ): Promise<FetchHistoryResult | null> {
+    const fromEnd = readJsonlRowsFromEnd(transcriptPath);
+    const newestFirst: AnyRecord[] = [];
+    let reachedStart = false;
+
+    try {
+      const firstTarget = FIRST_TAIL_ROWS + offset * TAIL_ROWS_PER_MESSAGE;
+      for (let target = firstTarget; target <= MAX_TAIL_ROWS; target *= 2) {
+        while (!reachedStart && newestFirst.length < target) {
+          const next = await fromEnd.next();
+          if (next.done) {
+            reachedStart = true;
+          } else if (isTranscriptRowOf(next.value as AnyRecord, providerSessionId)) {
+            newestFirst.push(next.value as AnyRecord);
+          }
+        }
+
+        // The whole file, and not a small one: read as such it is cached, while
+        // from here every page would go through all of it again.
+        if (reachedStart && newestFirst.length > FIRST_TAIL_ROWS) {
+          return null;
+        }
+
+        const rows = [...newestFirst].reverse();
+        // Folding writes on the rows, and what it writes can change with more of them.
+        const folded = await foldTranscriptRows(rows.map((row) => ({ ...row })), sessionId, providerSessionId, this.getLiveRunStartTime);
+        const transcript = this.buildTranscript(folded, sessionId);
+        const { page, hasMore } = sliceTailPage(transcript, limit, offset);
+        const tokenUsage = summarizeClaudeTokenUsage(folded, undefined, getReportedClaudeContextWindow(providerSessionId));
+        const shown = transcript.slice(Math.max(0, transcript.length - offset - limit));
+        if (
+          reachedStart
+          || (transcript.length >= offset + limit + TAIL_MARGIN_MESSAGES
+            && tokenUsage.used > 0
+            && isTailPageSettled(rows, shown))
+        ) {
+          return {
+            messages: page,
+            total: reachedStart ? transcript.length : null,
+            hasMore,
+            offset,
+            limit,
+            tokenUsage,
+          };
+        }
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[ClaudeProvider] Failed to read the end of session ${sessionId}:`, message);
+    } finally {
+      await fromEnd.return(undefined);
+    }
+
+    return null;
+  }
+
+  /**
    * Fills in what the agents these rows spawned did, each read from its own
    * transcript. Reading them for the whole history instead took over a minute
    * on a session with thousands of agents, to show the few on one page.
@@ -1990,53 +2201,7 @@ export class ClaudeSessionsProvider implements IProviderSessions {
     }
 
     const rawMessages = Array.isArray(result) ? result : (result.messages || []);
-
-    const toolResultMap = new Map<string, ClaudeToolResult>();
-    for (const raw of rawMessages) {
-      if (raw.message?.role === 'user' && Array.isArray(raw.message?.content)) {
-        for (const part of raw.message.content) {
-          if (part.type === 'tool_result' && part.tool_use_id) {
-            toolResultMap.set(part.tool_use_id, {
-              content: part.content,
-              isError: Boolean(part.is_error),
-              subagent: raw.subagent,
-              workflow: raw.workflow,
-              backgroundStatus: raw.backgroundStatus,
-              toolUseResult: raw.toolUseResult,
-            });
-          }
-        }
-      }
-    }
-
-    const normalized: NormalizedMessage[] = [];
-    for (const raw of rawMessages) {
-      normalized.push(...this.normalizeMessage(raw, sessionId));
-    }
-
-    for (const msg of normalized) {
-      if (msg.kind === 'tool_use' && msg.toolId && toolResultMap.has(msg.toolId)) {
-        const toolResult = toolResultMap.get(msg.toolId);
-        if (!toolResult) {
-          continue;
-        }
-
-        msg.toolResult = {
-          content: typeof toolResult.content === 'string'
-            ? toolResult.content
-            : JSON.stringify(toolResult.content),
-          isError: toolResult.isError,
-          toolUseResult: toolResult.toolUseResult,
-        };
-        msg.subagent = toolResult.subagent;
-        msg.workflow = toolResult.workflow;
-        msg.backgroundStatus = toolResult.backgroundStatus;
-      }
-    }
-
-    // Everything the transcript draws, and nothing else — so a page of N rows
-    // is N rows the user sees, and `total` counts the same thing.
-    const transcript = prepareTranscriptMessages(normalized);
+    const transcript = this.buildTranscript(rawMessages, sessionId);
     const total = transcript.length;
     const normalizedOffset = Math.max(0, offset);
     const normalizedLimit = limit === null ? null : Math.max(0, limit);
